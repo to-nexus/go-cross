@@ -73,7 +73,7 @@ func TestMiner_Update(t *testing.T) {
 
 		chain := miner.worker.chain
 		header := types.CopyHeader(chain.CurrentBlock())
-		statedb, err := chain.StateAt(header.Root)
+		statedb, err := chain.StateAt(header.Root, header.Number, header.Time)
 		require.NoError(t, err)
 
 		header.ParentHash = header.Hash()
@@ -192,7 +192,7 @@ func newIstanbulMiner(t *testing.T) (*Miner, *event.TypeMux) {
 	t.Cleanup(func() { chain.Stop(); db.Close() })
 
 	// Install a PoSA head; block verification is not part of this lifecycle test.
-	statedb, err := chain.StateAt(chain.Genesis().Root())
+	statedb, err := chain.StateAt(chain.Genesis().Root(), chain.Genesis().Number(), chain.Genesis().Time())
 	require.NoError(t, err)
 
 	header := chain.Genesis().Header()

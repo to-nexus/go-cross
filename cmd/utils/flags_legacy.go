@@ -46,6 +46,8 @@ var DeprecatedFlags = []cli.Flag{
 	EnablePersonal,
 	UnlockedAccountFlag,
 	InsecureUnlockAllowedFlag,
+	StateSizeTrackingFlag,
+	OverrideVerkleFlag, // ##CROSS: config
 }
 
 var (
@@ -138,6 +140,24 @@ var (
 		Usage:    "Allow insecure account unlocking when account-related RPCs are exposed by http (deprecated)",
 		Category: flags.DeprecatedCategory,
 	}
+	// Deprecated August 2026, state size tracking was removed along with the
+	// debug_stateSize endpoint it fed. Kept registered so that nodes carrying
+	// the flag in their startup scripts do not fail to boot.
+	StateSizeTrackingFlag = &cli.BoolFlag{
+		Name:     "state.size-tracking",
+		Hidden:   true,
+		Usage:    "Enable state size tracking (deprecated)",
+		Category: flags.DeprecatedCategory,
+	}
+	// ##CROSS: config
+	// Removed upstream in favour of --override.ubt; kept as a no-op so existing startup scripts still boot.
+	OverrideVerkleFlag = &cli.Uint64Flag{
+		Name:     "override.verkle",
+		Hidden:   true,
+		Usage:    "Manually specify the Verkle fork timestamp (deprecated, no effect)",
+		Category: flags.DeprecatedCategory,
+	}
+	// ##
 )
 
 // showDeprecated displays deprecated flags that will be soon removed from the codebase.

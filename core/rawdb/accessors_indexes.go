@@ -147,9 +147,6 @@ func findTxInBlockBody(blockbody rlp.RawValue, target common.Hash) (*types.Trans
 	}
 	txIndex := uint64(0)
 	for iter.Next() {
-		if iter.Err() != nil {
-			return nil, 0, err
-		}
 		// The preimage for the hash calculation of legacy transactions
 		// is just their RLP encoding. For typed (EIP-2718) transactions,
 		// which are encoded as byte arrays, the preimage is the content of
@@ -177,6 +174,9 @@ func findTxInBlockBody(blockbody rlp.RawValue, target common.Hash) (*types.Trans
 			}
 		}
 		txIndex++
+	}
+	if iter.Err() != nil {
+		return nil, 0, iter.Err()
 	}
 	return nil, 0, errors.New("transaction not found")
 }
@@ -578,6 +578,7 @@ type FilterMapsRange struct {
 	BlocksFirst, BlocksAfterLast uint64
 	MapsFirst, MapsAfterLast     uint32
 	TailPartialEpoch             uint32
+	LocalBase                    bool `rlp:"optional"` // log value indices not anchored to genesis
 }
 
 // ReadFilterMapsRange retrieves the filter maps range data. Note that if the

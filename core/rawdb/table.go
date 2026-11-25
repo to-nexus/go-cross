@@ -76,8 +76,8 @@ func (t *table) Ancients() (uint64, error) {
 
 // Tail is a noop passthrough that just forwards the request to the underlying
 // database.
-func (t *table) Tail() (uint64, error) {
-	return t.db.Tail()
+func (t *table) Tail(group string) (uint64, error) {
+	return t.db.Tail(group)
 }
 
 // AncientSize is a noop passthrough that just forwards the request to the underlying
@@ -103,22 +103,9 @@ func (t *table) TruncateHead(items uint64) (uint64, error) {
 
 // TruncateTail is a noop passthrough that just forwards the request to the underlying
 // database.
-func (t *table) TruncateTail(items uint64) (uint64, error) {
-	return t.db.TruncateTail(items)
+func (t *table) TruncateTail(group string, items uint64) (uint64, error) {
+	return t.db.TruncateTail(group, items)
 }
-
-// ##CROSS: additional database tables
-// TruncateTableTail will truncate certain table to new tail.
-func (t *table) TruncateTableTail(kind string, tail uint64) (uint64, error) {
-	return t.db.TruncateTableTail(kind, tail)
-}
-
-// ResetTable will reset certain table with new start point.
-func (t *table) ResetTable(kind string, startAt uint64, onlyEmpty bool) error {
-	return t.db.ResetTable(kind, startAt, onlyEmpty)
-}
-
-// ##
 
 // SyncAncient is a noop passthrough that just forwards the request to the underlying
 // database.
@@ -268,6 +255,11 @@ func (b *tableBatch) Write() error {
 // Reset resets the batch for reuse.
 func (b *tableBatch) Reset() {
 	b.batch.Reset()
+}
+
+// Close closes the batch and releases all associated resources.
+func (b *tableBatch) Close() {
+	b.batch.Close()
 }
 
 // tableReplayer is a wrapper around a batch replayer which truncates

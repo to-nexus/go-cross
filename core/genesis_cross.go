@@ -301,10 +301,19 @@ func runPackedGenesisCall(genesis *Genesis, statedb *state.StateDB, caller, to c
 		Random:      &random,
 	}
 	evm := vm.NewEVM(blockContext, statedb, genesis.Config, vm.Config{})
-	evm.SetTxContext(vm.TxContext{Origin: caller, GasPrice: new(big.Int)})
+	evm.SetTxContext(vm.TxContext{Origin: caller, GasPrice: new(uint256.Int)})
 	rules := genesis.Config.Rules(common.Big0, true, genesis.Timestamp)
 	statedb.Prepare(rules, caller, params.SystemAddress, &to, vm.ActivePrecompiles(rules), nil)
-	ret, _, err := evm.Call(caller, to, data, math.MaxUint64, uint256.MustFromBig(value))
+	// Since upstream 01fe1d716 the EVM skips the value transfer of calls from the system address,
+	// so transfer the value here like the EVM did before. This keeps the generated genesis unchanged.
+	amount := uint256.MustFromBig(value)
+	if caller == params.SystemAddress {
+		if !amount.IsZero() && !CanTransfer(statedb, caller, amount) {
+			return fmt.Errorf("genesis call to %s failed: %w", to, vm.ErrInsufficientBalance)
+		}
+		Transfer(statedb, caller, to, amount, &rules)
+	}
+	ret, _, err := evm.Call(caller, to, data, vm.NewGasBudget(math.MaxUint64, 0), amount)
 	if err != nil {
 		if reason, unpackErr := abi.UnpackRevert(ret); unpackErr == nil {
 			return fmt.Errorf("genesis call to %s reverted: %s", to, reason)
@@ -316,7 +325,7 @@ func runPackedGenesisCall(genesis *Genesis, statedb *state.StateDB, caller, to c
 
 // dumpBreakpointState dumps the state of the given state database into a genesis allocation.
 func dumpBreakpointState(statedb *state.StateDB, config *params.ChainConfig) (types.GenesisAlloc, error) {
-	root, err := statedb.Commit(0, config.IsEIP158(common.Big0), false)
+	root, err := statedb.Commit(params.Rules{IsEIP158: config.IsEIP158(common.Big0)}, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -387,9 +396,6 @@ func MakeGenesis(genesis *Genesis, opts GenesisContracts) error {
 	}
 	if schedule.Prague == nil {
 		schedule.Prague = params.DefaultBlobSchedule.Prague
-	}
-	if schedule.Osaka == nil {
-		schedule.Osaka = params.DefaultBlobSchedule.Osaka
 	}
 	genesis.Config.BlobScheduleConfig = &schedule
 

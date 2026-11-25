@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/eth/ethconfig"
 	"github.com/ethereum/go-ethereum/eth/protocols/eth"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/p2p/enode"
@@ -84,14 +85,14 @@ func TestConsensusLimiter(t *testing.T) {
 // ##CROSS: fix upstream
 // TestConsensusProtocolNoPeerLeak checks that an istanbul session does not start eth peer goroutines.
 func TestConsensusProtocolNoPeerLeak(t *testing.T) {
-	h := newTestHandler()
+	h := newTestHandler(ethconfig.SnapSync)
 	defer h.close()
 
 	p := p2p.NewPeer(enode.ID{1}, "", nil)
 	ethApp, ethNet := p2p.MsgPipe()
 	defer ethApp.Close()
 	defer ethNet.Close()
-	ethPeer := eth.NewPeer(eth.ETH68, p, ethApp, h.txpool)
+	ethPeer := eth.NewPeer(eth.ETH68, p, ethApp, h.txpool, h.txpool, nil)
 	defer ethPeer.Close()
 	require.NoError(t, h.handler.peers.registerPeer(ethPeer, nil))
 	p.EthPeerRegistered <- struct{}{}

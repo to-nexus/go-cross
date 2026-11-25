@@ -169,6 +169,7 @@ func (p *indexPruner) run() {
 // leading blocks whose max history ID is below the given tail.
 func (p *indexPruner) process(tail uint64) error {
 	var (
+		err    error
 		pruned int
 		start  = time.Now()
 	)
@@ -186,6 +187,13 @@ func (p *indexPruner) process(tail uint64) error {
 		}
 		pruned += n
 		statePruneHistoryIndexTimer.UpdateSince(start)
+
+	case typeTrienodeHistory:
+		pruned, err = p.prunePrefix(rawdb.TrienodeHistoryMetadataPrefix, typeTrienode, tail)
+		if err != nil {
+			return err
+		}
+		trienodePruneHistoryIndexTimer.UpdateSince(start)
 
 	default:
 		panic("unknown history type")
@@ -268,8 +276,8 @@ func (p *indexPruner) prunePrefix(prefix []byte, elemType elementType, tail uint
 
 		// Prune the index data block
 		key, value := it.Key(), it.Value()
-		ident := p.identFromKey(key, prefix, elemType)
-		n, err := p.pruneEntry(batch, ident, value, tail)
+		ident, bsize := p.identFromKey(key, prefix, elemType)
+		n, err := p.pruneEntry(batch, ident, value, bsize, tail)
 		if err != nil {
 			p.log.Warn("Failed to prune index entry", "ident", ident, "err", err)
 			continue
@@ -303,8 +311,8 @@ func (p *indexPruner) prunePrefix(prefix []byte, elemType elementType, tail uint
 	return pruned, nil
 }
 
-// identFromKey reconstructs the stateIdent from a metadata key.
-func (p *indexPruner) identFromKey(key []byte, prefix []byte, elemType elementType) stateIdent {
+// identFromKey reconstructs the stateIdent and bitmapSize from a metadata key.
+func (p *indexPruner) identFromKey(key []byte, prefix []byte, elemType elementType) (stateIdent, int) {
 	rest := key[len(prefix):]
 
 	switch elemType {
@@ -312,14 +320,22 @@ func (p *indexPruner) identFromKey(key []byte, prefix []byte, elemType elementTy
 		// key = prefix + addressHash(32)
 		var addrHash common.Hash
 		copy(addrHash[:], rest[:32])
-		return newAccountIdent(addrHash)
+		return newAccountIdent(addrHash), 0
 
 	case typeStorage:
 		// key = prefix + addressHash(32) + storageHash(32)
 		var addrHash, storHash common.Hash
 		copy(addrHash[:], rest[:32])
 		copy(storHash[:], rest[32:64])
-		return newStorageIdent(addrHash, storHash)
+		return newStorageIdent(addrHash, storHash), 0
+
+	case typeTrienode:
+		// key = prefix + addressHash(32) + path(variable)
+		var addrHash common.Hash
+		copy(addrHash[:], rest[:32])
+		path := string(rest[32:])
+		ident := newTrienodeIdent(addrHash, path)
+		return ident, ident.bloomSize()
 
 	default:
 		panic("unknown element type")
@@ -328,14 +344,14 @@ func (p *indexPruner) identFromKey(key []byte, prefix []byte, elemType elementTy
 
 // pruneEntry checks a single metadata entry and removes leading index blocks
 // whose max < tail. Returns the number of blocks pruned.
-func (p *indexPruner) pruneEntry(batch ethdb.Batch, ident stateIdent, blob []byte, tail uint64) (int, error) {
+func (p *indexPruner) pruneEntry(batch ethdb.Batch, ident stateIdent, blob []byte, bsize int, tail uint64) (int, error) {
 	// Fast path: the first 8 bytes of the metadata encode the max history ID
 	// of the first index block (big-endian uint64). If it is >= tail, no
 	// blocks can be pruned and we skip the full parse entirely.
 	if len(blob) >= 8 && binary.BigEndian.Uint64(blob[:8]) >= tail {
 		return 0, nil
 	}
-	descList, err := parseIndex(blob)
+	descList, err := parseIndex(blob, bsize)
 	if err != nil {
 		return 0, err
 	}
@@ -364,7 +380,8 @@ func (p *indexPruner) pruneEntry(batch ethdb.Batch, ident stateIdent, blob []byt
 		deleteStateIndex(ident, batch)
 	} else {
 		// Rewrite the metadata with the remaining blocks
-		buf := make([]byte, 0, indexBlockDescSize*len(remaining))
+		size := indexBlockDescSize + bsize
+		buf := make([]byte, 0, size*len(remaining))
 		for _, desc := range remaining {
 			buf = append(buf, desc.encode()...)
 		}

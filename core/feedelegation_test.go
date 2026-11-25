@@ -133,7 +133,7 @@ func TestFeeDelegationMinedChargesPayer(t *testing.T) {
 	db := rawdb.NewMemoryDatabase()
 	tdb := triedb.NewDatabase(db, triedb.HashDefaults)
 	defer tdb.Close()
-	genesisBlock, err := gspec.Commit(db, tdb)
+	genesisBlock, err := gspec.Commit(db, tdb, nil)
 	if err != nil {
 		t.Fatalf("commit genesis: %v", err)
 	}

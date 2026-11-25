@@ -17,6 +17,7 @@
 package miner
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/big"
@@ -35,6 +36,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/stateless"
 	"github.com/ethereum/go-ethereum/core/txpool"
+	"github.com/ethereum/go-ethereum/core/txpool/txorder"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/event"
@@ -83,6 +85,7 @@ var (
 	errBlockInterruptedByNewHead  = errors.New("new head arrived while building block")
 	errBlockInterruptedByRecommit = errors.New("recommit interrupt while building block")
 	errBlockInterruptedByTimeout  = errors.New("timeout while building block")
+	errStateReadFailure           = errors.New("state read failed while building block") // ##CROSS: fix upstream 1bfc028d4
 )
 
 // environment is the worker's current environment and holds all
@@ -272,6 +275,19 @@ type worker struct {
 	fullTaskHook func()                             // Method to call before pushing the full sealing task.
 	resubmitHook func(time.Duration, time.Duration) // Method to call upon updating resubmitting interval.
 }
+
+// ##CROSS: fix upstream ed4d00fd8, 3140668d4
+// maxBlobsPerBlock returns the maximum number of blobs per block.
+// Users can specify the maximum number of blobs per block if necessary.
+func (w *worker) maxBlobsPerBlock(time uint64) int {
+	maxBlobs := eip4844.MaxBlobsPerBlock(w.chainConfig, time)
+	if configured := w.config.MaxBlobsPerBlock; configured != 0 && configured < maxBlobs {
+		maxBlobs = configured
+	}
+	return maxBlobs
+}
+
+// ##
 
 func newWorker(config *minerconfig.Config, chainConfig *params.ChainConfig, engine consensus.Engine, eth Backend, mux *event.TypeMux, init bool) *worker {
 	worker := &worker{
@@ -641,7 +657,7 @@ func (w *worker) mainLoop() {
 			// be automatically eliminated.
 			if !w.isRunning() && w.current != nil {
 				// If block is already full, abort
-				if gp := w.current.gasPool; gp != nil && gp.Gas() < params.TxGas {
+				if gp := w.current.gasPool; gp != nil && gp.Available(false) < params.TxGas {
 					continue
 				}
 				txs := make(map[common.Address][]*txpool.LazyTransaction, len(ev.Txs))
@@ -658,8 +674,8 @@ func (w *worker) mainLoop() {
 						BlobGas:   tx.BlobGas(),
 					})
 				}
-				plainTxs := newTransactionsByPriceAndNonce(w.current.signer, txs, w.current.header.BaseFee) // Mixed bag of everrything, yolo
-				blobTxs := newTransactionsByPriceAndNonce(w.current.signer, nil, w.current.header.BaseFee)  // Empty bag, don't bother optimising
+				plainTxs := txorder.NewTransactionsByPriceAndNonce(w.current.signer, txs, w.current.header.BaseFee) // Mixed bag of everrything, yolo
+				blobTxs := txorder.NewTransactionsByPriceAndNonce(w.current.signer, nil, w.current.header.BaseFee)  // Empty bag, don't bother optimising
 
 				tcount := w.current.tcount
 				w.commitTransactions(w.current, plainTxs, blobTxs, nil)
@@ -817,19 +833,18 @@ func (w *worker) resultLoop() {
 func (w *worker) makeEnv(parent *types.Header, header *types.Header, coinbase common.Address, witness bool) (*environment, error) {
 	// Retrieve the parent state to execute on top and start a prefetcher for
 	// the miner to speed block sealing up a bit.
-	state, err := w.chain.StateAt(parent.Root)
+	state, err := w.chain.StateAtForkBoundary(parent, header)
 	if err != nil {
 		return nil, err
 	}
+	var bundle *stateless.Witness
 	if witness {
-		bundle, err := stateless.NewWitness(header, w.chain)
+		bundle, err = stateless.NewWitness(header, w.chain, false)
 		if err != nil {
 			return nil, err
 		}
-		state.StartPrefetcher("miner", bundle, nil)
-	} else {
-		state.StartPrefetcher("miner", nil, nil)
 	}
+	state.StartPrefetcher("miner", bundle)
 
 	// Note the passed coinbase may be different with header.Coinbase.
 	env := &environment{
@@ -890,7 +905,7 @@ func (w *worker) commitBlobTransaction(env *environment, tx *types.Transaction) 
 	// isn't really a better place right now. The blob gas limit is checked at block validation time
 	// and not during execution. This means core.ApplyTransaction will not return an error if the
 	// tx has too many blobs. So we have to explicitly check it here.
-	maxBlobs := eip4844.MaxBlobsPerBlock(w.chainConfig, env.header.Time)
+	maxBlobs := w.maxBlobsPerBlock(env.header.Time) // ##CROSS: legacy sync
 	if (env.blobs + len(sc.Blobs)) > maxBlobs {
 		return errors.New("max data blobs reached")
 	}
@@ -915,36 +930,40 @@ func (w *worker) commitBlobTransaction(env *environment, tx *types.Transaction) 
 func (w *worker) applyTransaction(env *environment, tx *types.Transaction) (*types.Receipt, error) {
 	var (
 		snap = env.state.Snapshot()
-		gp   = env.gasPool.Gas()
+		gp   = env.gasPool.Snapshot()
 	)
 	blockContext := core.NewEVMBlockContext(env.header, w.chain, &env.coinbase)
 	evm := vm.NewEVM(blockContext, env.state, w.chainConfig, *w.chain.GetVMConfig())
-	receipt, err := core.ApplyTransaction(evm, env.gasPool, env.state, env.header, tx, &env.header.GasUsed)
+	defer evm.Release()
+	receipt, _, err := core.ApplyTransaction(context.Background(), evm, env.gasPool, env.state, env.header, tx)
 	if err != nil {
 		env.state.RevertToSnapshot(snap)
-		env.gasPool.SetGas(gp)
+		env.gasPool.Set(gp)
+		return nil, err
 	}
-	return receipt, err
+	// The gas used by the header is the sum of the receipts, the gas reserved for system txs is not included.
+	env.header.GasUsed = env.gasPool.CumulativeUsed()
+	return receipt, nil
 }
 
-func (w *worker) commitTransactions(env *environment, plainTxs, blobTxs *transactionsByPriceAndNonce, interrupt *atomic.Int32) error {
+func (w *worker) commitTransactions(env *environment, plainTxs, blobTxs *txorder.TransactionsByPriceAndNonce, interrupt *atomic.Int32) error {
 	var (
 		isCancun = w.chainConfig.IsCancun(env.header.Number, env.header.Time)
 		gasLimit = env.header.GasLimit
 	)
 	if env.gasPool == nil {
-		env.gasPool = new(core.GasPool).AddGas(gasLimit)
+		env.gasPool = core.NewGasPool(gasLimit)
 		// ##CROSS: consensus system contract
 		if w.istanbulBackend != nil {
 			if gasReserved := w.istanbulBackend.EstimateGasForSystemTxs(w.chain, env.header); gasReserved > 0 {
-				if err := env.gasPool.SubGas(gasReserved); err != nil {
+				if err := env.gasPool.CheckGasLegacy(gasReserved); err != nil {
 					return fmt.Errorf("failed to reserve gas for system transactions: %w", err)
 				}
 				log.Debug("Reserved gas for system transactions",
 					"number", env.header.Number.Uint64(),
 					"time", env.header.Time,
 					"reserved", gasReserved,
-					"available", env.gasPool.Gas(),
+					"available", env.gasPool.Available(false),
 				)
 			}
 		}
@@ -959,13 +978,13 @@ func (w *worker) commitTransactions(env *environment, plainTxs, blobTxs *transac
 			}
 		}
 		// If we don't have enough gas for any further transactions then we're done.
-		if env.gasPool.Gas() < params.TxGas {
+		if env.gasPool.Available(false) < params.TxGas {
 			log.Trace("Not enough gas for further transactions", "have", env.gasPool, "want", params.TxGas)
 			break
 		}
 		// If we don't have enough blob space for any further blob transactions,
 		// skip that list altogether
-		if !blobTxs.Empty() && env.blobs >= eip4844.MaxBlobsPerBlock(w.chainConfig, env.header.Time) { // ##CROSS: blob sidecars
+		if !blobTxs.Empty() && env.blobs >= w.maxBlobsPerBlock(env.header.Time) { // ##CROSS: blob sidecars
 			log.Trace("Not enough blob space for further blob transactions")
 			blobTxs.Clear()
 			// Fall though to pick up any plain txs
@@ -973,7 +992,7 @@ func (w *worker) commitTransactions(env *environment, plainTxs, blobTxs *transac
 		// Retrieve the next transaction and abort if all done.
 		var (
 			ltx *txpool.LazyTransaction
-			txs *transactionsByPriceAndNonce
+			txs *txorder.TransactionsByPriceAndNonce
 		)
 		pltx, ptip := plainTxs.Peek()
 		bltx, btip := blobTxs.Peek()
@@ -994,8 +1013,8 @@ func (w *worker) commitTransactions(env *environment, plainTxs, blobTxs *transac
 			break
 		}
 		// If we don't have enough space for the next transaction, skip the account.
-		if env.gasPool.Gas() < ltx.Gas {
-			log.Trace("Not enough gas left for transaction", "hash", ltx.Hash, "left", env.gasPool.Gas(), "needed", ltx.Gas)
+		if env.gasPool.Available(false) < ltx.Gas {
+			log.Trace("Not enough gas left for transaction", "hash", ltx.Hash, "left", env.gasPool.Available(false), "needed", ltx.Gas)
 			txs.Pop()
 			continue
 		}
@@ -1005,7 +1024,7 @@ func (w *worker) commitTransactions(env *environment, plainTxs, blobTxs *transac
 		// blobs or not, however the max check panics when called on a chain without
 		// a defined schedule, so we need to verify it's safe to call.
 		if isCancun {
-			left := eip4844.MaxBlobsPerBlock(w.chainConfig, env.header.Time) - env.blobs
+			left := w.maxBlobsPerBlock(env.header.Time) - env.blobs
 			if left < int(ltx.BlobGas/params.BlobTxBlobGasPerBlob) {
 				log.Trace("Not enough blob space left for transaction", "hash", ltx.Hash, "left", left, "needed", ltx.BlobGas/params.BlobTxBlobGasPerBlob)
 				txs.Pop()
@@ -1039,7 +1058,7 @@ func (w *worker) commitTransactions(env *environment, plainTxs, blobTxs *transac
 			continue
 		}
 		// Start executing the transaction
-		env.state.SetTxContext(tx.Hash(), env.tcount)
+		env.state.SetTxContext(tx.Hash(), env.tcount, uint32(env.tcount+1))
 
 		err := w.commitTransaction(env, tx)
 		switch {
@@ -1167,13 +1186,8 @@ func (w *worker) prepareWork(genParams *generateParams, witness bool) (*environm
 		return nil, err
 	}
 
-	if header.ParentBeaconRoot != nil {
-		core.ProcessBeaconBlockRoot(*header.ParentBeaconRoot, env.evm)
-	}
-
-	if w.chainConfig.IsPrague(header.Number, header.Time) {
-		core.ProcessParentBlockHash(header.ParentHash, env.evm)
-	}
+	// Run pre-execution system calls
+	core.PreExecution(context.Background(), header.ParentBeaconRoot, parent, w.chainConfig, env.evm, header.Number, header.Time)
 	return env, nil
 }
 
@@ -1200,7 +1214,7 @@ func (w *worker) fillTransactions(interrupt *atomic.Int32, env *environment) err
 		filter.GasLimitCap = params.MaxTxGas
 	}
 	filter.BlobTxs = false
-	pendingPlainTxs := w.eth.TxPool().Pending(filter)
+	pendingPlainTxs, _ := w.eth.TxPool().Pending(filter)
 
 	filter.BlobTxs = true
 	if !w.chainConfig.IsIstanbulConsensus() && w.chainConfig.IsOsaka(env.header.Number, env.header.Time) {
@@ -1208,7 +1222,7 @@ func (w *worker) fillTransactions(interrupt *atomic.Int32, env *environment) err
 	} else {
 		filter.BlobVersion = types.BlobSidecarVersion0
 	}
-	pendingBlobTxs := w.eth.TxPool().Pending(filter)
+	pendingBlobTxs, _ := w.eth.TxPool().Pending(filter)
 
 	// Split the pending transactions into locals and remotes.
 	prioPlainTxs, normalPlainTxs := make(map[common.Address][]*txpool.LazyTransaction), pendingPlainTxs
@@ -1227,16 +1241,16 @@ func (w *worker) fillTransactions(interrupt *atomic.Int32, env *environment) err
 
 	// Fill the block with all available pending transactions.
 	if len(prioPlainTxs) > 0 || len(prioBlobTxs) > 0 {
-		plainTxs := newTransactionsByPriceAndNonce(env.signer, prioPlainTxs, env.header.BaseFee)
-		blobTxs := newTransactionsByPriceAndNonce(env.signer, prioBlobTxs, env.header.BaseFee)
+		plainTxs := txorder.NewTransactionsByPriceAndNonce(env.signer, prioPlainTxs, env.header.BaseFee)
+		blobTxs := txorder.NewTransactionsByPriceAndNonce(env.signer, prioBlobTxs, env.header.BaseFee)
 
 		if err := w.commitTransactions(env, plainTxs, blobTxs, interrupt); err != nil {
 			return err
 		}
 	}
 	if len(normalPlainTxs) > 0 || len(normalBlobTxs) > 0 {
-		plainTxs := newTransactionsByPriceAndNonce(env.signer, normalPlainTxs, env.header.BaseFee)
-		blobTxs := newTransactionsByPriceAndNonce(env.signer, normalBlobTxs, env.header.BaseFee)
+		plainTxs := txorder.NewTransactionsByPriceAndNonce(env.signer, normalPlainTxs, env.header.BaseFee)
+		blobTxs := txorder.NewTransactionsByPriceAndNonce(env.signer, normalBlobTxs, env.header.BaseFee)
 
 		if err := w.commitTransactions(env, plainTxs, blobTxs, interrupt); err != nil {
 			return err
@@ -1286,32 +1300,35 @@ func (w *worker) generateWork(genParam *generateParams, witness bool) *newPayloa
 		body.Withdrawals = genParam.withdrawals
 	}
 
-	// Collect consensus-layer requests if Prague is enabled and Istanbul Consensus is disabled.
+	// Run the withdrawals and the consensus-layer requests if Istanbul Consensus is disabled.
 	var requests [][]byte
-	if !w.chainConfig.IsIstanbulConsensus() && w.chainConfig.IsPrague(work.header.Number, work.header.Time) { // ##CROSS: istanbul
+	if !w.chainConfig.IsIstanbulConsensus() { // ##CROSS: istanbul
 		allLogs := make([]*types.Log, 0)
 		for _, r := range work.receipts {
 			allLogs = append(allLogs, r.Logs...)
 		}
-		requests = [][]byte{}
-		// EIP-6110 deposits
-		if err := core.ParseDepositLogs(&requests, allLogs, w.chainConfig); err != nil {
+		reqs, _, err := core.PostExecution(context.Background(), w.chainConfig, work.header.Number, work.header.Time, allLogs, body.Withdrawals, work.evm, uint32(work.tcount+1))
+		if err != nil {
 			return &newPayloadResult{err: err}
 		}
-		// EIP-7002
-		core.ProcessWithdrawalQueue(&requests, work.evm)
-		// EIP-7251 consolidations
-		core.ProcessConsolidationQueue(&requests, work.evm)
+		requests = reqs
 	}
 	if requests != nil {
 		reqHash := types.CalcRequestsHash(requests)
 		work.header.RequestsHash = &reqHash
 	}
 
-	block, receipts, err := w.engine.FinalizeAndAssemble(w.chain, work.header, work.state, &body, work.receipts, nil)
+	block, receipts, err := core.FinalizeAndAssemble(w.chain, w.engine, work.header, work.state, &body, work.receipts, nil, nil) // ##CROSS: istanbul
 	if err != nil {
 		return &newPayloadResult{err: err}
 	}
+	// ##CROSS: fix upstream 1bfc028d4
+	// Check for db errors. If anything happened during the mining or IntermediateRoot, such as a
+	// weird flush or a trie node missing, we need to bail out and not create a block.
+	if dbErr := work.state.Error(); dbErr != nil {
+		return &newPayloadResult{err: fmt.Errorf("%w: %v", errStateReadFailure, dbErr)}
+	}
+	// ##
 	return &newPayloadResult{
 		block:    block,
 		fees:     totalFees(block, receipts),
@@ -1382,7 +1399,7 @@ func (w *worker) commitWork(interrupt *atomic.Int32, timestamp int64) {
 		// Notify resubmit loop to increase resubmitting interval if the
 		// interruption is due to frequent commits.
 		gaslimit := work.header.GasLimit
-		ratio := float64(gaslimit-work.gasPool.Gas()) / float64(gaslimit)
+		ratio := float64(gaslimit-work.gasPool.Available(false)) / float64(gaslimit)
 		if ratio < 0.1 {
 			ratio = 0.1
 		}
@@ -1432,6 +1449,13 @@ func (w *worker) commit(env *environment, interval func(), update bool, start ti
 		if err != nil {
 			return err
 		}
+		// ##CROSS: fix upstream 1bfc028d4
+		// Check for db errors. If anything happened during the mining or IntermediateRoot, such as a
+		// weird flush or a trie node missing, we need to bail out and not create a block.
+		if dbErr := env.state.Error(); dbErr != nil {
+			return fmt.Errorf("%w: %v", errStateReadFailure, dbErr)
+		}
+		// ##
 		env.txs = body.Transactions
 		env.receipts = receipts
 

@@ -55,6 +55,10 @@ type mockContractBackend struct {
 	callCnt       int
 }
 
+func (m *mockContractBackend) TransactionByHash(ctx context.Context, hash common.Hash) (*types.Transaction, bool, error) {
+	return nil, false, nil
+}
+
 func (m *mockContractBackend) CodeAt(ctx context.Context, contract common.Address, blockNumber *big.Int) ([]byte, error) {
 	return m.codeAtBytes, m.codeAtErr
 }
