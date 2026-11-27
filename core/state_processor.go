@@ -118,9 +118,8 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 	blockAccessList.Merge(PreExecution(ctx, block.BeaconRoot(), parent, config, evm, block.Number(), block.Time()))
 
 	// ##CROSS: consensus system contract
-	// usually there is only one system tx
 	txs := make([]*types.Transaction, 0, len(block.Transactions()))
-	systemTxs := make([]*types.Transaction, 0, 1)
+	systemTxs := make([]*types.Transaction, 0, 1) // Usually there is only one system tx.
 	// ##
 
 	// Iterate over and process the individual transactions
@@ -134,13 +133,13 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 			if isSystemTx, err := ie.IsSystemTransaction(tx, header); err != nil {
 				return nil, fmt.Errorf("could not check if tx %d [%v] is system tx: %w", i, tx.Hash().Hex(), err)
 			} else if isSystemTx {
-				// system txs will be handled by the consensus engine, so skip here
+				// System txs will be handled by the consensus engine, so skip here.
 				systemTxs = append(systemTxs, tx)
 				continue
 			}
 		}
 		if len(systemTxs) > 0 {
-			// all system txs should be after normal txs
+			// All system txs should be after normal txs.
 			return nil, fmt.Errorf("normal tx %d [%v] after systemTx", i, tx.Hash().Hex())
 		}
 		// ##
@@ -154,7 +153,7 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 		if err != nil {
 			return nil, fmt.Errorf("could not apply tx %d [%v]: %w", i, tx.Hash().Hex(), err)
 		}
-		txs = append(txs, tx)
+		txs = append(txs, tx) // ##CROSS: consensus system contract
 		receipts = append(receipts, receipt)
 		pipeline.feedReceipt(receipt)
 		blockAccessList.Merge(bal)
@@ -181,7 +180,8 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 	if chr == nil {
 		return nil, fmt.Errorf("chain does not implement ChainHeaderReader")
 	}
-	// Finalize the block, applying any consensus engine specific extras (e.g. block rewards)
+	// Finalize the block, applying any consensus engine specific extras
+	// (e.g. block rewards).
 	normal := len(receipts)
 	usedGas := gp.Used()
 	if err := p.chain.Engine().Finalize(chr, header, tracingStateDB, block.Body(), &txs, &receipts, &systemTxs, &usedGas, cfg.Tracer); err != nil {
@@ -196,7 +196,7 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 	for _, receipt := range receipts[normal:] {
 		pipeline.feedReceipt(receipt)
 	}
-	// collect all logs (including system txs)
+	// Collect all logs (including system txs).
 	var allLogs []*types.Log
 	for _, receipt := range receipts {
 		allLogs = append(allLogs, receipt.Logs...)

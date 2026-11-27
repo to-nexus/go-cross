@@ -1866,11 +1866,6 @@ func setBlobPool(ctx *cli.Context, cfg *blobpool.Config) {
 }
 
 func setMiner(ctx *cli.Context, cfg *minerconfig.Config) {
-	// ##CROSS: legacy sync
-	// if ctx.Bool(MiningEnabledFlag.Name) {
-	// 	log.Warn("The flag --mine is deprecated and will be removed")
-	// }
-	// ##
 	if ctx.IsSet(MinerExtraDataFlag.Name) {
 		cfg.ExtraData = []byte(ctx.String(MinerExtraDataFlag.Name))
 	}

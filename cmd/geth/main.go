@@ -69,21 +69,6 @@ var (
 		utils.OverrideMinBlocksForBlobRequests,
 		utils.OverrideDefaultExtraReserveForBlobRequests,
 		// ##
-		utils.EnablePersonal, // deprecated
-		// ##CROSS: config
-		// Removed upstream, kept as deprecated no-op flags so that existing startup scripts still boot.
-		utils.UnlockedAccountFlag,
-		utils.InsecureUnlockAllowedFlag,
-		utils.NoUSBFlag,
-		utils.TxLookupLimitFlag,
-		utils.LegacyWhitelistFlag,
-		utils.CacheTrieJournalFlag,
-		utils.CacheTrieRejournalFlag,
-		utils.MinerNewPayloadTimeoutFlag,
-		utils.LegacyDiscoveryV5Flag,
-		utils.MetricsEnabledExpensiveFlag,
-		utils.OverrideVerkleFlag,
-		// ##
 		utils.TxPoolLocalsFlag,
 		utils.TxPoolNoLocalsFlag,
 		utils.TxPoolJournalFlag,
@@ -169,8 +154,6 @@ var (
 		utils.GpoMaxGasPriceFlag,
 		utils.GpoIgnoreGasPriceFlag,
 		configFileFlag,
-		utils.LogDebugFlag,
-		utils.LogBacktraceAtFlag,
 		utils.BlobExtraReserveFlag, // ##CROSS: blob sidecars
 		// ##CROSS: legacy sync
 		// utils.BeaconApiFlag,
@@ -384,12 +367,6 @@ func geth(ctx *cli.Context) error {
 func startNode(ctx *cli.Context, stack *node.Node, backend ethapi.Backend, isConsole bool) {
 	// Start up the node itself
 	utils.StartNode(ctx, stack, isConsole)
-
-	// ##CROSS: config
-	if ctx.IsSet(utils.UnlockedAccountFlag.Name) {
-		log.Warn(`The "unlock" flag has been deprecated and has no effect`)
-	}
-	// ##
 
 	// Register wallet event handlers to open and auto-derive wallets
 	events := make(chan accounts.WalletEvent, 16)

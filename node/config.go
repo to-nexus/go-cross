@@ -211,7 +211,7 @@ type Config struct {
 	// Configures database engine used by the node.
 	DBEngine string `toml:",omitempty"`
 
-	// ##CROSS: gas abstraction url.
+	// ##CROSS: gasabs
 	// GasAbsURL is the remote address of Gas Abstraction server.
 	GasAbsURL string `toml:",omitempty"`
 

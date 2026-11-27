@@ -32,7 +32,7 @@ const (
 // Unexported devp2p protocol lengths from p2p package.
 const (
 	baseProtoLen = 16
-	ethProtoLen  = 17 // 18 // ##CROSS: legacy sync
+	ethProtoLen  = 17 // ##CROSS: legacy sync
 	snapProtoLen = 8
 )
 

@@ -303,7 +303,7 @@ func ReadHeaderRLP(db ethdb.Reader, hash common.Hash, number uint64) rlp.RawValu
 		data, _ = reader.Ancient(ChainFreezerHeaderTable, number)
 
 		// ##CROSS: istanbul
-		// parse header to make sure we compare using the right hash (QBFT hash is based on a filtered header)
+		// Parse header to make sure we compare using the right hash. (QBFT hash is based on a filtered header)
 		if len(data) > 0 {
 			if header := decodeHeaderRLP(data); header != nil && header.Hash() == hash {
 				return nil
@@ -1032,7 +1032,7 @@ func DeleteBlock(db ethdb.KeyValueWriter, hash common.Hash, number uint64) {
 	DeleteBody(db, hash, number)
 	DeleteAccessList(db, hash, number)
 	DeleteTd(db, hash, number)           // ##CROSS: legacy sync
-	DeleteBlobSidecars(db, hash, number) // it is safe to delete non-exist blob // ##CROSS: blob sidecars
+	DeleteBlobSidecars(db, hash, number) // It is safe to delete non-exist blob. // ##CROSS: blob sidecars
 }
 
 // DeleteBlockWithoutNumber removes all block data associated with a hash, except

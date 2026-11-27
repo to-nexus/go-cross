@@ -185,6 +185,8 @@ func (c *ChainConfig) GetGasLimit(num *big.Int) (gasLimit *uint64) {
 	return
 }
 
+// ##
+
 // ##CROSS: basefee
 func (c *ChainConfig) GetElasticityMultiplier(num *big.Int) (multiplier uint64) {
 	if c.Istanbul != nil && c.Istanbul.ElasticityMultiplier != nil {
@@ -243,8 +245,6 @@ func (c *ChainConfig) GetMinBaseFee(num *big.Int) (min *big.Int) {
 }
 
 // ##
-
-// ##CROSS: istanbul
 
 type transitionIncompatibleErr struct {
 	field string

@@ -276,6 +276,7 @@ func (oracle *Oracle) getBlockValues(ctx context.Context, blockNum uint64, limit
 	slices.SortFunc(sortedTxs, func(a, b *types.Transaction) int {
 		return a.EffectiveGasTipCmp(b, baseFee256)
 	})
+
 	var prices []*big.Int
 	for _, tx := range sortedTxs {
 		tip, _ := tx.EffectiveGasTip(baseFee)

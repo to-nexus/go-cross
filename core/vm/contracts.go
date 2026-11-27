@@ -149,7 +149,7 @@ var PrecompiledContractsBLS = PrecompiledContractsPrague
 
 var PrecompiledContractsVerkle = PrecompiledContractsBerlin
 
-// ##CROSS: hardfork breakpoint
+// ##CROSS: fork breakpoint
 var PrecompiledContractsBreakpoint = PrecompiledContracts{
 	common.BytesToAddress([]byte{0x01}): &ecrecover{},
 	common.BytesToAddress([]byte{0x02}): &sha256hash{},
@@ -195,8 +195,8 @@ var PrecompiledContractsOsaka = PrecompiledContracts{
 	common.BytesToAddress([]byte{0x10}): &bls12381MapG1{},
 	common.BytesToAddress([]byte{0x11}): &bls12381MapG2{},
 
-	common.BytesToAddress([]byte{0x1, 0x00}): &p256Verify{},
 	common.BytesToAddress([]byte{0xc0}):      &blsSignatureVerification{osaka: true}, // ##CROSS: bls seal
+	common.BytesToAddress([]byte{0x1, 0x00}): &p256Verify{},
 }
 
 // PrecompiledContractsP256Verify contains the precompiled Ethereum
@@ -213,7 +213,7 @@ var (
 	PrecompiledAddressesIstanbul   []common.Address
 	PrecompiledAddressesByzantium  []common.Address
 	PrecompiledAddressesHomestead  []common.Address
-	PrecompiledAddressesBreakpoint []common.Address // ##CROSS: hardfork breakpoint
+	PrecompiledAddressesBreakpoint []common.Address // ##CROSS: fork breakpoint
 )
 
 func init() {
@@ -235,7 +235,7 @@ func init() {
 	for k := range PrecompiledContractsPrague {
 		PrecompiledAddressesPrague = append(PrecompiledAddressesPrague, k)
 	}
-	// ##CROSS: hardfork breakpoint
+	// ##CROSS: fork breakpoint
 	for k := range PrecompiledContractsBreakpoint {
 		PrecompiledAddressesBreakpoint = append(PrecompiledAddressesBreakpoint, k)
 	}
@@ -256,7 +256,7 @@ func activePrecompiledContracts(rules params.Rules) *PrecompiledContracts {
 		return &PrecompiledContractsOsaka
 	case rules.IsOsaka:
 		return &PrecompiledContractsOsaka
-	// ##CROSS: hardfork breakpoint
+	// ##CROSS: fork breakpoint
 	case rules.IsBreakpoint:
 		return &PrecompiledContractsBreakpoint
 	// ##
@@ -287,7 +287,7 @@ func ActivePrecompiles(rules params.Rules) []common.Address {
 		return PrecompiledAddressesOsaka
 	case rules.IsOsaka:
 		return PrecompiledAddressesOsaka
-	// ##CROSS: hardfork breakpoint
+	// ##CROSS: fork breakpoint
 	case rules.IsBreakpoint:
 		return PrecompiledAddressesBreakpoint
 	// ##
@@ -1699,7 +1699,7 @@ func (c *p256Verify) NormalizeInput(input []byte) ([]byte, bool) {
 
 // blsSignatureVerification implements bls signature verification precompile.
 type blsSignatureVerification struct {
-	osaka bool // ##CROSS: HUNT-9061 - Osaka reprices the base gas; see RequiredGas
+	osaka bool // Osaka reprices the base gas; see RequiredGas
 }
 
 const (

@@ -945,25 +945,25 @@ func (q *queue) deliver(id string, taskPool map[common.Hash]*types.Header,
 	var (
 		accepted   int
 		failure    error
-		i          int
+		validated  int
 		foundStale bool
 	)
 	for _, header := range request.Headers {
 		// Short circuit assembly if no more fetch results are found
-		if i >= results {
+		if validated >= results {
 			break
 		}
 		// Validate the fields
-		if err := validate(i, header); err != nil {
+		if err := validate(validated, header); err != nil {
 			failure = err
 			break
 		}
-		i++
+		validated++
 	}
 
-	for index, header := range request.Headers[:i] {
+	for k, header := range request.Headers[:validated] {
 		if res, stale, err := q.resultCache.GetDeliverySlot(header.Number.Uint64()); err == nil && !stale {
-			reconstruct(index, res) // ##CROSS: fix upstream
+			reconstruct(k, res)
 			accepted++
 		} else {
 			// Between here and above, some other peer filled this result,
@@ -978,7 +978,7 @@ func (q *queue) deliver(id string, taskPool map[common.Hash]*types.Header,
 	resDropMeter.Mark(int64(results - accepted))
 
 	// Return all failed or missing fetches to the queue
-	for _, header := range request.Headers[i:] {
+	for _, header := range request.Headers[validated:] {
 		taskQueue.Push(header, -int64(header.Number.Uint64()))
 	}
 	// Wake up Results

@@ -107,6 +107,7 @@ func (d *Downloader) concurrentFetch(queue typedQueue, beaconMode bool) error { 
 	// the pending request altogether as that would prevent a late response from
 	// being delivered, thus never unblocking the peer.
 	stales := make(map[string]*eth.Request)
+
 	defer func() {
 		// Abort all requests on sync cycle cancellation. The requests may still
 		// be fulfilled by the remote side, but the dispatcher will not wait to

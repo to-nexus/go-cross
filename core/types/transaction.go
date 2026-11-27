@@ -383,9 +383,11 @@ func (tx *Transaction) To() *common.Address {
 
 // Cost returns (gas * gasPrice) + (blobGas * blobGasPrice) + value.
 func (tx *Transaction) Cost() *big.Int {
-	if tx.Sponsored() { // ##CROSS: fee delegation
+	// ##CROSS: fee delegation
+	if tx.Sponsored() {
 		return tx.Value()
 	}
+	// ##
 	// Avoid allocating copies via tx.GasPrice()/tx.Value(); use inner values directly.
 	total := new(big.Int).SetUint64(tx.inner.gas())
 	total.Mul(total, tx.inner.gasPrice())
@@ -411,7 +413,6 @@ func (tx *Transaction) FeePayerCost() *big.Int {
 	return total
 }
 
-// ##CROSS: fee delegation
 // Sponsored reports whether tx is fee-delegated to a fee payer other than its sender.
 func (tx *Transaction) Sponsored() bool {
 	feePayer := tx.FeePayer()

@@ -169,6 +169,8 @@ func (e *FeePayerInsufficientFundsError) Unwrap() error {
 	return ErrFeePayerInsufficientFunds
 }
 
+// ##
+
 // EIP-7702 state transition errors.
 // Note these are just informational, and do not cause tx execution abort.
 var (

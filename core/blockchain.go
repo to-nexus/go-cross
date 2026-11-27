@@ -581,7 +581,6 @@ func NewBlockChain(db ethdb.Database, genesis *Genesis, engine consensus.Engine,
 			bc.logger.OnGenesisBlock(bc.genesisBlock, alloc)
 		}
 	}
-
 	bc.setupSnapshot()
 
 	// Rewind the chain in case of an incompatible config upgrade.

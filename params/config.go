@@ -469,7 +469,7 @@ func (c *ChainConfig) String() string {
 	if c.AdventureTime != nil {
 		result += fmt.Sprintf(", AdventureTime: %v", *c.AdventureTime)
 	}
-	//
+	// ##
 	if c.CancunTime != nil {
 		result += fmt.Sprintf(", CancunTime: %v", *c.CancunTime)
 	}

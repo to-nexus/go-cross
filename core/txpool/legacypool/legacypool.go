@@ -879,7 +879,7 @@ func (pool *LegacyPool) promoteTx(addr common.Address, hash common.Hash, tx *typ
 	// Try to insert the transaction into the pending queue
 	if pool.pending[addr] == nil {
 		pool.pending[addr] = newList(true)
-		pool.pending[addr].feePayerCost = pool.feePayerCost // ##CROSS: fee delegation - wire shared fee-payer index
+		pool.pending[addr].feePayerCost = pool.feePayerCost // ##CROSS: fee delegation
 		pendingAddrsGauge.Inc(1)
 	}
 	list := pool.pending[addr]
@@ -1719,6 +1719,7 @@ func (pool *LegacyPool) demoteUnexecutables() {
 		pendingGauge.Dec(int64(len(demoted)))
 		if list.Empty() {
 			delete(pool.pending, addr)
+			pendingAddrsGauge.Dec(1)
 			if _, ok := pool.queue.get(addr); !ok {
 				pool.reserver.Release(addr)
 			}

@@ -85,8 +85,8 @@ func LatestSigner(config *params.ChainConfig) Signer {
 			signer = NewPragueSigner(config.ChainID)
 		case config.CancunTime != nil:
 			signer = NewCancunSigner(config.ChainID)
-		case config.AdventureTime != nil:
-			signer = NewAdventureSigner(config.ChainID) // ##CROSS: fork adventure
+		case config.AdventureTime != nil: // ##CROSS: fork adventure
+			signer = NewAdventureSigner(config.ChainID)
 		case config.LondonBlock != nil:
 			signer = NewLondonSigner(config.ChainID)
 		case config.BerlinBlock != nil:
@@ -379,7 +379,7 @@ func (s *modernSigner) SignatureValues(tx *Transaction, sig []byte) (R, S, V *bi
 // NewBreakpointSigner returns a signer that accepts
 // - EIP-7702 set code transactions
 // - EIP-4844 blob transactions
-// - fee delegated dynamic fee transactions (treats them as normal dynamic fee transactions)
+// - OIP-2 fee delegated dynamic fee transactions (treats them as normal dynamic fee transactions)
 // - EIP-1559 dynamic fee transactions
 // - EIP-2930 access list transactions,
 // - EIP-155 replay protected transactions, and
@@ -391,7 +391,7 @@ func NewBreakpointSigner(chainId *big.Int) Signer {
 // NewPragueSigner returns a signer that accepts
 // - EIP-7702 set code transactions
 // - EIP-4844 blob transactions
-// - fee delegated dynamic fee transactions (treats them as normal dynamic fee transactions)
+// - OIP-2 fee delegated dynamic fee transactions (treats them as normal dynamic fee transactions)
 // - EIP-1559 dynamic fee transactions
 // - EIP-2930 access list transactions,
 // - EIP-155 replay protected transactions, and
@@ -402,7 +402,7 @@ func NewPragueSigner(chainId *big.Int) Signer {
 
 // NewCancunSigner returns a signer that accepts
 // - EIP-4844 blob transactions
-// - fee delegated dynamic fee transactions (treats them as normal dynamic fee transactions)
+// - OIP-2 fee delegated dynamic fee transactions (treats them as normal dynamic fee transactions)
 // - EIP-1559 dynamic fee transactions
 // - EIP-2930 access list transactions,
 // - EIP-155 replay protected transactions, and
@@ -413,7 +413,7 @@ func NewCancunSigner(chainId *big.Int) Signer {
 
 // ##CROSS: fork adventure
 // NewAdventureSigner returns a signer that accepts
-// - fee delegated dynamic fee transactions (treats them as normal dynamic fee transactions)
+// - OIP-2 fee delegated dynamic fee transactions (treats them as normal dynamic fee transactions)
 // - EIP-1559 dynamic fee transactions
 // - EIP-2930 access list transactions,
 // - legacy Homestead transactions.

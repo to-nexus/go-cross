@@ -7,8 +7,9 @@ import (
 	cmath "github.com/ethereum/go-ethereum/common/math"
 )
 
+// ##CROSS: config
+
 var (
-	// ##CROSS: config
 	CrossChainConfig = &ChainConfig{
 		ChainID:                 big.NewInt(612055),
 		HomesteadBlock:          big.NewInt(0),
@@ -218,9 +219,7 @@ var (
 		},
 		Transitions: []Transition{},
 	}
-	// ##
 
-	// ##CROSS: fork
 	CrossTestChainConfig = &ChainConfig{
 		ChainID:                 big.NewInt(612055),
 		HomesteadBlock:          big.NewInt(0),
@@ -250,5 +249,6 @@ var (
 		},
 		Istanbul: &IstanbulConfig{PoSA: &PoSAConfig{}},
 	}
-	// ##
 )
+
+// ##

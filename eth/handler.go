@@ -137,7 +137,7 @@ type handlerConfig struct {
 	FetchProbability uint64                 // Full blob fetch probability for sparse blobpool (blobFetcher)
 
 	Engine         consensus.Engine // ##CROSS: istanbul
-	BootstrapNodes []*enode.Node    // ##CROSS: peer permission — rejected quietly (no warn) by permissioning
+	BootstrapNodes []*enode.Node    // ##CROSS: peer permission
 }
 
 // snapV2AutoDelay is how long Amsterdam must have been active before the snap/2

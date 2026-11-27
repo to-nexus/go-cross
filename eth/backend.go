@@ -400,7 +400,7 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 		FetchProbability: config.BlobPool.FetchProbability,
 		EventMux:         eth.eventMux,                 // ##CROSS: legacy sync
 		Engine:           eth.engine,                   // ##CROSS: istanbul
-		BootstrapNodes:   eth.p2pServer.BootstrapNodes, // ##CROSS: peer permission — rejected quietly (no warn)
+		BootstrapNodes:   eth.p2pServer.BootstrapNodes, // ##CROSS: peer permission
 	}); err != nil {
 		return nil, err
 	}

@@ -69,6 +69,7 @@ func testSetupGenesis(t *testing.T, scheme string) {
 			},
 			wantErr: errGenesisNoConfig,
 		},
+		// ##CROSS: config
 		{
 			name: "no block in DB, genesis == nil",
 			fn: func(db ethdb.Database) (*params.ChainConfig, common.Hash, *params.ConfigCompatError, error) {
@@ -101,6 +102,7 @@ func testSetupGenesis(t *testing.T, scheme string) {
 			wantHash:   params.CrossDevGenesisHash,
 			wantConfig: params.CrossDevChainConfig,
 		},
+		// ##
 		{
 			name: "mainnet block in DB, genesis == nil",
 			fn: func(db ethdb.Database) (*params.ChainConfig, common.Hash, *params.ConfigCompatError, error) {
@@ -211,10 +213,12 @@ func TestGenesisHashes(t *testing.T) {
 		want    common.Hash
 	}{
 		{DefaultGenesisBlock(), params.MainnetGenesisHash},
+		// ##CROSS: config
 		{DefaultCrossGenesisBlock(), params.CrossGenesisHash},
 		{DefaultZoneZeroGenesisBlock(), params.ZoneZeroGenesisHash},
 		{DefaultCrossDev3GenesisBlock(), params.CrossDev3GenesisHash},
 		{DefaultCrossDevGenesisBlock(), params.CrossDevGenesisHash},
+		// ##
 		{DefaultSepoliaGenesisBlock(), params.SepoliaGenesisHash},
 		{DefaultHoodiGenesisBlock(), params.HoodiGenesisHash},
 	} {
@@ -252,7 +256,6 @@ func TestGenesisCommit(t *testing.T) {
 	// ##CROSS: legacy sync
 	// Expect the stored total difficulty to be the difficulty of the genesis block.
 	stored := rawdb.ReadTd(db, genesisBlock.Hash(), genesisBlock.NumberU64())
-
 	if stored.Cmp(genesisBlock.Difficulty()) != 0 {
 		t.Errorf("inequal difficulty; stored: %v, genesisBlock: %v", stored, genesisBlock.Difficulty())
 	}

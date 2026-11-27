@@ -1113,6 +1113,7 @@ func TestClient_SendRawTransactionSync(t *testing.T) {
 }
 
 // ##
+
 // genesisAlloc funds the test accounts on top of the system contracts every
 // enabled fork calls into.
 func genesisAlloc() types.GenesisAlloc {

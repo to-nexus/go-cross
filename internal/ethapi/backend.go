@@ -119,7 +119,7 @@ func GetAPIs(apiBackend Backend, nodeConfig *node.Config) []rpc.API {
 			Service:   NewBlockChainAPI(apiBackend),
 		}, {
 			Namespace: "eth",
-			Service:   NewTransactionAPI(apiBackend, nonceLock, nodeConfig.GasAbsURL),
+			Service:   NewTransactionAPI(apiBackend, nonceLock, nodeConfig.GasAbsURL), // ##CROSS: gasabs
 		}, {
 			Namespace: "txpool",
 			Service:   NewTxPoolAPI(apiBackend),

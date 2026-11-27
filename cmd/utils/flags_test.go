@@ -100,6 +100,7 @@ func TestFlags_SetP2PConfig(t *testing.T) {
 }
 
 // ##
+
 func TestIsNetworkPresetUsesFlagValue(t *testing.T) {
 	t.Parallel()
 

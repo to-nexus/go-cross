@@ -253,6 +253,8 @@ func (m *simChainHeadReader) SystemCallGasCap() uint64 {
 	return m.Backend.RPCGasCap()
 }
 
+// ##
+
 // gasBudget tracks the remaining gas allowed across all simulated blocks.
 // It enforces the RPC-level gas cap to prevent DoS.
 type gasBudget struct {

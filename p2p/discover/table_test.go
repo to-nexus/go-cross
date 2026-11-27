@@ -754,6 +754,7 @@ func revalidateOnce(t *testing.T, tab *Table, clock *mclock.Simulated) {
 }
 
 // ##
+
 // BenchmarkTable_findnodeByID exercises findnodeByID across table sizes, result
 // counts, and liveness ratios. The _PreferLive_NoLive cases cover the fallback
 // path where preferLive is requested but no validated-live nodes exist.

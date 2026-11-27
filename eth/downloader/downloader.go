@@ -198,7 +198,7 @@ type BlockChain interface {
 
 	// SnapSyncStart explicitly notifies the chain that snap sync is scheduled and
 	// marks chain mutations as disallowed.
-	SnapSyncStart() error // ##CROSS: fix upstream bf141fbfb
+	SnapSyncStart() error
 
 	// SnapSyncComplete directly commits the head block to a certain entity.
 	SnapSyncComplete(hash common.Hash, isSnapV2 bool) error
@@ -394,7 +394,6 @@ func (d *Downloader) synchronise(id string, hash common.Hash, td, ttd *big.Int, 
 	if d.notified.CompareAndSwap(false, true) {
 		log.Info("Block synchronisation started")
 	}
-	// ##CROSS: fix upstream bf141fbfb
 	// Disable chain mutations when snap sync is selected, ensuring the
 	// downloader is the sole mutator.
 	if mode == SnapSync {
@@ -402,7 +401,6 @@ func (d *Downloader) synchronise(id string, hash common.Hash, td, ttd *big.Int, 
 			return err
 		}
 	}
-	// ##
 	// Reset the queue, peer set and wake channels to clean any internal leftover state
 	d.queue.Reset(blockCacheMaxItems, blockCacheInitialItems)
 	d.peers.Reset()

@@ -882,7 +882,7 @@ func (st *stateTransition) execute() (*ExecutionResult, error) {
 	fee.Mul(fee, effectiveTip)
 	st.state.AddBalance(beneficiary, fee, tracing.BalanceIncreaseRewardTransactionFee)
 
-	// add extra blob fee reward
+	// Add extra blob fee reward
 	if !noFee && st.evm.ChainConfig().IsIstanbulConsensus() && rules.IsCancun { // ##CROSS: istanbul
 		blobFee := new(big.Int).SetUint64(st.blobGasUsed())
 		if blobFee.Sign() != 0 {
@@ -892,7 +892,7 @@ func (st *stateTransition) execute() (*ExecutionResult, error) {
 		}
 	}
 
-	// add the beneficiary to the witness if the fee is greater than 0
+	// Add the beneficiary to the witness if the fee is greater than 0
 	if rules.IsEIP4762 && fee.Sign() != 0 {
 		st.evm.AccessEvents.AddAccount(beneficiary, true, math.MaxUint64)
 	}
