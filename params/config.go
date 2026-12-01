@@ -63,8 +63,8 @@ var (
 		CancunTime:              newUint64(1780282800), // 2026-06-01 03:00:00 UTC
 		PragueTime:              newUint64(1780282800),
 		BreakpointTime:          newUint64(1780282800), // ##CROSS: fork breakpoint
-		BreakpointBravoTime:     newUint64(1797919200), // 2026-12-22 06:00:00 UTC // ##CROSS: fork breakpoint
-		OsakaTime:               newUint64(1797919200),
+		BreakpointBravoTime:     newUint64(1796106600), // 2026-12-01 06:30:00 UTC // ##CROSS: fork breakpoint
+		OsakaTime:               newUint64(1796106600),
 		VerkleTime:              nil,
 		BlobScheduleConfig: &BlobScheduleConfig{
 			Cancun: DefaultCancunBlobConfig,
