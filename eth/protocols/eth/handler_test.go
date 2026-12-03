@@ -669,6 +669,13 @@ func testGetBlockReceipts(t *testing.T, protocol uint) {
 	peer, _ := newTestPeer("peer", protocol, backend)
 	defer peer.close()
 
+	// ##CROSS: eth68
+	// eth/68 still serves an empty block whose receipts are missing.
+	if protocol == ETH68 {
+		rawdb.DeleteReceipts(backend.db, backend.chain.GetCanonicalHash(3), 3)
+	}
+	// ##
+
 	// Collect the hashes to request, and the response to expect
 	var (
 		hashes   []common.Hash
@@ -694,7 +701,15 @@ func testGetBlockReceipts(t *testing.T, protocol uint) {
 			receipts68 = append(receipts68, NewReceiptList68(backend.chain.GetReceiptsByHash(hash)))
 		}
 		if err := p2p.ExpectMsg(peer.app, ReceiptsMsg, &ReceiptsPacket68{RequestId: 123, List: receipts68}); err != nil {
-			t.Errorf("receipts mismatch: %v", err)
+			t.Fatalf("receipts mismatch: %v", err)
+		}
+		// An unknown block stops the response, so it stays aligned with the request.
+		p2p.Send(peer.app, GetReceiptsMsg, &GetReceiptsPacket69{
+			RequestId:          124,
+			GetReceiptsRequest: []common.Hash{hashes[1], {}, hashes[2]},
+		})
+		if err := p2p.ExpectMsg(peer.app, ReceiptsMsg, &ReceiptsPacket68{RequestId: 124, List: receipts68[1:2]}); err != nil {
+			t.Errorf("receipts mismatch at gap: %v", err)
 		}
 		return
 	}
@@ -1149,6 +1164,39 @@ func TestHandleNewBlock(t *testing.T) {
 				t.Fatal("block not marked as known")
 			}
 		})
+	}
+}
+
+// Tests that a NewBlockHashes message over the announcement limit is rejected.
+func TestHandleNewBlockhashes(t *testing.T) {
+	t.Parallel()
+
+	backend := newTestBackendWithGenerator(1, false, false, nil)
+	defer backend.close()
+
+	peer := NewPeer(ETH68, p2p.NewPeer(enode.ID{1}, "", nil), nil, nil, nil, nil)
+	defer peer.Close()
+
+	for _, tc := range []struct {
+		count   int
+		wantErr bool
+	}{
+		{maxNewBlockHashes, false},
+		{maxNewBlockHashes + 1, true},
+	} {
+		ann := make(NewBlockHashesPacket, tc.count)
+		for i := range ann {
+			ann[i].Hash = common.Hash{byte(i), byte(i >> 8)}
+			ann[i].Number = uint64(i)
+		}
+		size, r, err := rlp.EncodeToReader(ann)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = handleNewBlockhashes(backend, p2p.Msg{Code: NewBlockHashesMsg, Size: uint32(size), Payload: r}, peer)
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("%d announcements: have err %v, want err %t", tc.count, err, tc.wantErr)
+		}
 	}
 }
 

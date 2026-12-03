@@ -49,6 +49,12 @@ var errDecode = errors.New("invalid message")
 // This is just a sanity limit for the size of a single receipt.
 const maxReceiptSize = 16 * 1024 * 1024
 
+// This is the maximum number of block hash announcements in a NewBlockHashes
+// message. Honest peers announce freshly mined blocks one (rarely a handful)
+// at a time, so this is only there to cap the amount of work a malicious peer
+// can trigger downstream (e.g. per-hash lookups) with a single message.
+const maxNewBlockHashes = 1024
+
 // eth68 is the message handler table of eth/68.
 var eth68 = map[uint64]msgHandler{
 	NewBlockHashesMsg:             handleNewBlockhashes,
@@ -261,6 +267,9 @@ func handleNewBlockhashes(backend Backend, msg Decoder, peer *Peer) error {
 	if err := msg.Decode(ann); err != nil {
 		return fmt.Errorf("%w: message %v: %v", errDecode, msg, err)
 	}
+	if len(*ann) > maxNewBlockHashes {
+		return fmt.Errorf("too many block announcements: %d > %d", len(*ann), maxNewBlockHashes)
+	}
 	// Mark the hashes as present at the remote node
 	for _, block := range *ann {
 		peer.markBlock(block.Hash)
@@ -321,19 +330,21 @@ func ServiceGetReceiptsQuery68(chain *core.BlockChain, query GetReceiptsRequest)
 		// Retrieve the requested block's receipts
 		results := chain.GetReceiptsRLP(hash)
 		if results == nil {
+			// If we don't have this block (or it isn't an empty-receipts block), stop serving.
 			if header := chain.GetHeaderByHash(hash); header == nil || header.ReceiptHash != types.EmptyRootHash {
-				continue
+				break
 			}
+			results = rlp.EmptyList
 		} else {
 			body := chain.GetBodyRLP(hash)
 			if body == nil {
-				continue
+				break // The block body is missing, stop serving.
 			}
 			var err error
 			results, err = blockReceiptsToNetwork68(results, body)
 			if err != nil {
 				log.Error("Error in block receipts conversion", "hash", hash, "err", err)
-				continue
+				break
 			}
 		}
 		receipts = append(receipts, results)

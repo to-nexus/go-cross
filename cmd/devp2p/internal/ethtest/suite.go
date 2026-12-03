@@ -452,7 +452,10 @@ func (s *Suite) TestGetReceipts(t *utesting.T) {
 	defer conn.Close()
 
 	// Find some blocks containing receipts.
-	var hashes = make([]common.Hash, 0, 3)
+	var (
+		hashes = make([]common.Hash, 0, 3)
+		roots  = make([]common.Hash, 0, 3) // ##CROSS: eth68
+	)
 	for i := range s.chain.Len() {
 		if s.chain.txInfo.LargeReceiptBlock != nil && uint64(i) == *s.chain.txInfo.LargeReceiptBlock {
 			continue
@@ -460,11 +463,40 @@ func (s *Suite) TestGetReceipts(t *utesting.T) {
 		block := s.chain.GetBlock(i)
 		if len(block.Transactions()) > 0 {
 			hashes = append(hashes, block.Hash())
+			roots = append(roots, block.ReceiptHash()) // ##CROSS: eth68
 		}
 		if len(hashes) == cap(hashes) {
 			break
 		}
 	}
+	// ##CROSS: eth68
+	// eth/68 receipts use their own encoding, so decode them and check the roots.
+	if conn.negotiatedProtoVersion == eth.ETH68 {
+		req := &eth.GetReceiptsPacket69{
+			RequestId:          66,
+			GetReceiptsRequest: (eth.GetReceiptsRequest)(hashes),
+		}
+		if err := conn.Write(ethProto, eth.GetReceiptsMsg, req); err != nil {
+			t.Fatalf("could not write to connection: %v", err)
+		}
+		resp := new(eth.ReceiptsPacket68)
+		if err := conn.ReadMsg(ethProto, eth.ReceiptsMsg, &resp); err != nil {
+			t.Fatalf("error reading block receipts msg: %v", err)
+		}
+		if got, want := resp.RequestId, req.RequestId; got != want {
+			t.Fatalf("unexpected request id in response: got %d, want %d", got, want)
+		}
+		if len(resp.List) != len(hashes) {
+			t.Fatalf("wrong receipts in response: expected %d receipts, got %d", len(hashes), len(resp.List))
+		}
+		for i, list := range resp.List {
+			if root := types.DeriveSha(list, trie.NewStackTrie(nil)); root != roots[i] {
+				t.Fatalf("receipt root mismatch for block %x: got %x, want %x", hashes[i], root, roots[i])
+			}
+		}
+		return
+	}
+	// ##
 	if conn.negotiatedProtoVersion < eth.ETH70 {
 		// Create block bodies request.
 		req := &eth.GetReceiptsPacket69{
