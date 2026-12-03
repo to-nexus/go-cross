@@ -36,6 +36,7 @@ import (
 	"github.com/ethereum/go-ethereum/consensus/clique"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/filtermaps"
+	"github.com/ethereum/go-ethereum/core/history"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state/pruner"
 	"github.com/ethereum/go-ethereum/core/txpool"
@@ -222,7 +223,7 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 		config:          config,
 		nodeConfig:      stack.Config(), // ##CROSS: gas abstraction
 		chainDb:         chainDb,
-		eventMux:        stack.EventMux(), // ##CROSS: legacy sync
+		eventMux:        new(event.TypeMux), // ##CROSS: legacy sync
 		accountManager:  stack.AccountManager(),
 		networkID:       networkID,
 		gasPrice:        config.Miner.GasPrice,
@@ -266,6 +267,13 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 	if err != nil {
 		return nil, err
 	}
+	// ##CROSS: legacy sync
+	// The legacy downloader syncs the whole history, so the node would fail to
+	// restart once a prune point is set.
+	if chainConfig.IsIstanbulConsensus() && histPolicy.Mode != history.KeepAll {
+		return nil, fmt.Errorf("history mode %q is not supported on istanbul chains", histPolicy.Mode)
+	}
+	// ##
 	var (
 		options = &core.BlockChainConfig{
 			TrieCleanLimit:          config.TrieCleanCache,

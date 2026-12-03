@@ -903,6 +903,13 @@ func pruneHistory(ctx *cli.Context) error {
 	defer chaindb.Close()
 	defer chain.Stop()
 
+	// ##CROSS: legacy sync
+	// The node refuses pruned history on istanbul chains, see eth.New.
+	if chain.Config().IsIstanbulConsensus() {
+		return errors.New("history pruning is not supported on istanbul chains")
+	}
+	// ##
+
 	// Determine the prune point based on the history mode.
 	policy, err := retention.Resolve(chain.Genesis().Hash())
 	if err != nil {

@@ -99,3 +99,28 @@ func testSnapSyncDisabling(t *testing.T, ethVer uint, snapVer uint) {
 		}
 	}
 }
+
+// ##CROSS: legacy sync
+
+// Tests that a peer event doesn't block the caller while the syncer isn't
+// reading, and that pending events collapse into one.
+func TestHandlePeerEventNonBlocking(t *testing.T) {
+	cs := newChainSyncer(&handler{quitSync: make(chan struct{})})
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < 3; i++ {
+			cs.handlePeerEvent()
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("handlePeerEvent blocked")
+	}
+	if n := len(cs.peerEventCh); n != 1 {
+		t.Fatalf("pending events: have %d, want 1", n)
+	}
+}
+
+// ##

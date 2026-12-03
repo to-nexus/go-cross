@@ -128,7 +128,7 @@ func (ps *peerSet) waitSnapExtension(peer *eth.Peer) (*snap.Peer, error) {
 		return snap, nil
 	}
 	// Otherwise wait for `snap` to connect concurrently
-	wait := make(chan *snap.Peer)
+	wait := make(chan *snap.Peer, 1) // ##CROSS: fix upstream
 	ps.snapWait[id] = wait
 	ps.lock.Unlock()
 
