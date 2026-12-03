@@ -41,8 +41,9 @@ import (
 )
 
 type mockBackend struct {
-	bc     *core.BlockChain
-	txPool *txpool.TxPool
+	bc       *core.BlockChain
+	txPool   *txpool.TxPool
+	syncFeed event.Feed // ##CROSS: legacy sync
 }
 
 func NewMockBackend(bc *core.BlockChain, txPool *txpool.TxPool) *mockBackend {
@@ -59,6 +60,18 @@ func (m *mockBackend) BlockChain() *core.BlockChain {
 func (m *mockBackend) TxPool() *txpool.TxPool {
 	return m.txPool
 }
+
+// ##CROSS: legacy sync
+func (m *mockBackend) SubscribeSyncEvents(ch chan<- downloader.SyncEvent) event.Subscription {
+	return m.syncFeed.Subscribe(ch)
+}
+
+// postSyncEvent injects a downloader sync event into the miner update loop.
+func (m *mockBackend) postSyncEvent(typ downloader.SyncEventType) {
+	m.syncFeed.Send(downloader.SyncEvent{Type: typ})
+}
+
+// ##
 
 func (m *mockBackend) StateAtBlock(block *types.Block, reexec uint64, base *state.StateDB, checkLive bool, preferDisk bool) (statedb *state.StateDB, err error) {
 	return nil, errors.New("not supported")
@@ -101,16 +114,16 @@ func (bc *testBlockChain) SubscribeChainHeadEvent(ch chan<- core.ChainHeadEvent)
 
 func TestMiner(t *testing.T) {
 	t.Parallel()
-	miner, mux, cleanup := createMiner(t)
+	miner, backend, cleanup := createMiner(t)
 	defer cleanup(false)
 
 	miner.Start()
 	waitForMiningState(t, miner, true)
 	// Start the downloader
-	mux.Post(downloader.StartEvent{})
+	backend.postSyncEvent(downloader.SyncStarted)
 	waitForMiningState(t, miner, false)
 	// Stop the downloader and wait for the update loop to run
-	mux.Post(downloader.DoneEvent{})
+	backend.postSyncEvent(downloader.SyncCompleted)
 	waitForMiningState(t, miner, true)
 
 	// Subsequent downloader events after a successful DoneEvent should not cause the
@@ -118,10 +131,10 @@ func TestMiner(t *testing.T) {
 	// that would allow entities to present fake high blocks that would
 	// stop mining operations by causing a downloader sync
 	// until it was discovered they were invalid, whereon mining would resume.
-	mux.Post(downloader.StartEvent{})
+	backend.postSyncEvent(downloader.SyncStarted)
 	waitForMiningState(t, miner, true)
 
-	mux.Post(downloader.FailedEvent{})
+	backend.postSyncEvent(downloader.SyncFailed)
 	waitForMiningState(t, miner, true)
 }
 
@@ -131,51 +144,51 @@ func TestMiner(t *testing.T) {
 // downloader StartEvent.
 func TestMinerDownloaderFirstFails(t *testing.T) {
 	t.Parallel()
-	miner, mux, cleanup := createMiner(t)
+	miner, backend, cleanup := createMiner(t)
 	defer cleanup(false)
 
 	miner.Start()
 	waitForMiningState(t, miner, true)
 	// Start the downloader
-	mux.Post(downloader.StartEvent{})
+	backend.postSyncEvent(downloader.SyncStarted)
 	waitForMiningState(t, miner, false)
 
 	// Stop the downloader and wait for the update loop to run
-	mux.Post(downloader.FailedEvent{})
+	backend.postSyncEvent(downloader.SyncFailed)
 	waitForMiningState(t, miner, true)
 
 	// Since the downloader hasn't yet emitted a successful DoneEvent,
 	// we expect the miner to stop on next StartEvent.
-	mux.Post(downloader.StartEvent{})
+	backend.postSyncEvent(downloader.SyncStarted)
 	waitForMiningState(t, miner, false)
 
 	// Downloader finally succeeds.
-	mux.Post(downloader.DoneEvent{})
+	backend.postSyncEvent(downloader.SyncCompleted)
 	waitForMiningState(t, miner, true)
 
 	// Downloader starts again.
 	// Since it has achieved a DoneEvent once, we expect miner
 	// state to be unchanged.
-	mux.Post(downloader.StartEvent{})
+	backend.postSyncEvent(downloader.SyncStarted)
 	waitForMiningState(t, miner, true)
 
-	mux.Post(downloader.FailedEvent{})
+	backend.postSyncEvent(downloader.SyncFailed)
 	waitForMiningState(t, miner, true)
 }
 
 func TestMinerStartStopAfterDownloaderEvents(t *testing.T) {
 	t.Parallel()
-	miner, mux, cleanup := createMiner(t)
+	miner, backend, cleanup := createMiner(t)
 	defer cleanup(false)
 
 	miner.Start()
 	waitForMiningState(t, miner, true)
 	// Start the downloader
-	mux.Post(downloader.StartEvent{})
+	backend.postSyncEvent(downloader.SyncStarted)
 	waitForMiningState(t, miner, false)
 
 	// Downloader finally succeeds.
-	mux.Post(downloader.DoneEvent{})
+	backend.postSyncEvent(downloader.SyncCompleted)
 	waitForMiningState(t, miner, true)
 
 	miner.Stop()
@@ -190,13 +203,13 @@ func TestMinerStartStopAfterDownloaderEvents(t *testing.T) {
 
 func TestStartWhileDownload(t *testing.T) {
 	t.Parallel()
-	miner, mux, cleanup := createMiner(t)
+	miner, backend, cleanup := createMiner(t)
 	defer cleanup(false)
 	waitForMiningState(t, miner, false)
 	miner.Start()
 	waitForMiningState(t, miner, true)
 	// Stop the downloader and wait for the update loop to run
-	mux.Post(downloader.StartEvent{})
+	backend.postSyncEvent(downloader.SyncStarted)
 	waitForMiningState(t, miner, false)
 	// Starting the miner after the downloader should not work
 	miner.Start()
@@ -230,17 +243,17 @@ func TestCloseMiner(t *testing.T) {
 // possible at the moment
 func TestMinerSetEtherbase(t *testing.T) {
 	t.Parallel()
-	miner, mux, cleanup := createMiner(t)
+	miner, backend, cleanup := createMiner(t)
 	defer cleanup(false)
 	miner.Start()
 	waitForMiningState(t, miner, true)
 	// Start the downloader
-	mux.Post(downloader.StartEvent{})
+	backend.postSyncEvent(downloader.SyncStarted)
 	waitForMiningState(t, miner, false)
 	// Now user tries to configure proper mining address
 	miner.Start()
 	// Stop the downloader and wait for the update loop to run
-	mux.Post(downloader.DoneEvent{})
+	backend.postSyncEvent(downloader.SyncCompleted)
 	waitForMiningState(t, miner, true)
 
 	coinbase := common.HexToAddress("0xdeedbeef")
@@ -294,7 +307,7 @@ func minerTestGenesisBlock(period uint64, gasLimit uint64, faucet common.Address
 		},
 	}
 }
-func createMiner(t *testing.T) (*Miner, *event.TypeMux, func(skipMiner bool)) {
+func createMiner(t *testing.T) (*Miner, *mockBackend, func(skipMiner bool)) {
 	// Create Ethash config
 	config := minerconfig.Config{
 		Etherbase: common.HexToAddress("123456789"),
@@ -333,5 +346,5 @@ func createMiner(t *testing.T) (*Miner, *event.TypeMux, func(skipMiner bool)) {
 			miner.Close()
 		}
 	}
-	return miner, mux, cleanup
+	return miner, backend, cleanup
 }

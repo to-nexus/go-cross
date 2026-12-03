@@ -33,11 +33,12 @@ import (
 func TestMiner_Update(t *testing.T) {
 	for _, mode := range []ethconfig.SyncMode{ethconfig.FullSync, ethconfig.SnapSync} {
 		t.Run(fmt.Sprintf("keeps consensus running across failed %v syncs", mode), func(t *testing.T) {
-			miner, mux := newIstanbulMiner(t)
+			miner, backend := newIstanbulMiner(t)
 			startMiner(t, miner)
 			chain := miner.worker.chain
-			dl := downloader.New(chain.TrieDB().Disk(), mux, chain, nil, nil, nil)
+			dl := downloader.New(chain.TrieDB().Disk(), mode, chain, nil, nil, false)
 			t.Cleanup(dl.Terminate)
+			backend.forward(t, dl)
 
 			for i := 0; i < 3; i++ {
 				peer := &withheldHeadPeer{requested: make(chan struct{}, 1)}
@@ -46,14 +47,14 @@ func TestMiner_Update(t *testing.T) {
 
 				head, td := peer.Head()
 				done := make(chan error, 1)
-				go func() { done <- dl.LegacySync(id, head, td, nil, mode) }()
+				go func() { done <- dl.LegacySync(id, head, td, nil) }()
 				select {
 				case <-peer.requested:
 				case <-time.After(time.Second):
 					t.Fatal("missing head request")
 				}
-				// The downloader posts StartEvent before it asks for the head.
-				syncEvents(mux)
+				// The downloader posts SyncStarted before it asks for the head.
+				backend.send(downloader.SyncEvent{Type: downloader.SyncStarted})
 				requireRunning(t, miner)
 
 				dl.Cancel() // End the withheld request without waiting for the network timeout.
@@ -63,7 +64,7 @@ func TestMiner_Update(t *testing.T) {
 				case <-time.After(time.Second):
 					t.Fatal("head request was not canceled")
 				}
-				syncEvents(mux)
+				backend.send(downloader.SyncEvent{Type: downloader.SyncStarted})
 				require.Empty(t, miner.worker.startCh, "a failed sync must not restart the running engine")
 				require.NoError(t, dl.UnregisterPeer(id))
 			}
@@ -71,10 +72,9 @@ func TestMiner_Update(t *testing.T) {
 	}
 
 	t.Run("follows new chain heads during a sync", func(t *testing.T) {
-		miner, mux := newIstanbulMiner(t)
+		miner, backend := newIstanbulMiner(t)
 		startMiner(t, miner)
-		mux.Post(downloader.StartEvent{})
-		syncEvents(mux)
+		backend.send(downloader.SyncEvent{Type: downloader.SyncStarted})
 
 		chain := miner.worker.chain
 		header := types.CopyHeader(chain.CurrentBlock())
@@ -96,20 +96,19 @@ func TestMiner_Update(t *testing.T) {
 	})
 
 	t.Run("starts right away during a sync", func(t *testing.T) {
-		miner, mux := newIstanbulMiner(t)
-		mux.Post(downloader.StartEvent{})
-		syncEvents(mux)
+		miner, backend := newIstanbulMiner(t)
+		backend.send(downloader.SyncEvent{Type: downloader.SyncStarted})
 		startMiner(t, miner)
 		requireRunning(t, miner)
 	})
 
 	t.Run("keeps a manual stop during a sync", func(t *testing.T) {
-		miner, mux := newIstanbulMiner(t)
+		miner, backend := newIstanbulMiner(t)
 		startMiner(t, miner)
-		mux.Post(downloader.StartEvent{})
+		backend.send(downloader.SyncEvent{Type: downloader.SyncStarted})
 		miner.Stop()
-		mux.Post(downloader.FailedEvent{Err: errors.New("header timeout")})
-		mux.Post(downloader.DoneEvent{Latest: miner.worker.chain.CurrentHeader()})
+		backend.send(downloader.SyncEvent{Type: downloader.SyncFailed, Err: errors.New("header timeout")})
+		backend.send(downloader.SyncEvent{Type: downloader.SyncCompleted, Latest: miner.worker.chain.CurrentHeader()})
 		miner.Stop() // The loop takes this only after it handled the first stop and the events.
 		require.False(t, miner.Mining())
 		require.False(t, miner.worker.istanbulBackend.Started())
@@ -117,8 +116,35 @@ func TestMiner_Update(t *testing.T) {
 	})
 }
 
-func syncEvents(mux *event.TypeMux) {
-	mux.Post(downloader.StartEvent{})
+// syncBackend serves the downloader sync events to the miner.
+type syncBackend struct {
+	Backend
+	feed event.Feed
+}
+
+func (b *syncBackend) SubscribeSyncEvents(ch chan<- downloader.SyncEvent) event.Subscription {
+	return b.feed.Subscribe(ch)
+}
+
+func (b *syncBackend) send(ev downloader.SyncEvent) {
+	b.feed.Send(ev)
+}
+
+// forward passes the sync events of the downloader on to the miner.
+func (b *syncBackend) forward(t *testing.T, dl *downloader.Downloader) {
+	ch := make(chan downloader.SyncEvent, 16)
+	sub := dl.SubscribeSyncEvents(ch)
+	t.Cleanup(sub.Unsubscribe)
+	go func() {
+		for {
+			select {
+			case ev := <-ch:
+				b.send(ev)
+			case <-sub.Err():
+				return
+			}
+		}
+	}()
 }
 
 // startMiner starts the miner and waits until the worker has started the engine.
@@ -155,7 +181,7 @@ func (p *withheldHeadPeer) RequestHeadersByHash(common.Hash, int, int, bool, cha
 }
 
 // newIstanbulMiner runs the real PoSA backend and Miner event loop without the block-building worker loops.
-func newIstanbulMiner(t *testing.T) (*Miner, *event.TypeMux) {
+func newIstanbulMiner(t *testing.T) (*Miner, *syncBackend) {
 	t.Helper()
 
 	key, err := crypto.GenerateKey()
@@ -210,8 +236,10 @@ func newIstanbulMiner(t *testing.T) (*Miner, *event.TypeMux) {
 	require.True(t, config.IsIstanbulPoSA(header.Number, header.Time))
 
 	mux := new(event.TypeMux)
+	backend := new(syncBackend)
 	miner := &Miner{
 		mux:     mux,
+		eth:     backend,
 		exitCh:  make(chan struct{}),
 		startCh: make(chan struct{}),
 		stopCh:  make(chan struct{}),
@@ -233,7 +261,7 @@ func newIstanbulMiner(t *testing.T) (*Miner, *event.TypeMux) {
 		mux.Stop()
 	})
 	miner.Stop() // Returns once update has set up its downloader subscription.
-	return miner, mux
+	return miner, backend
 }
 
 // TestWorker_BuildImportParity builds an Istanbul PoSA block through both block

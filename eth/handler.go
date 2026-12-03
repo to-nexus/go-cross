@@ -173,9 +173,7 @@ func resolveSnapV2(explicit *bool, config *params.ChainConfig, db ethdb.Database
 type handler struct {
 	nodeID    enode.ID
 	networkID uint64
-
-	snapSync atomic.Bool // Flag whether snap sync is enabled (gets disabled if we already have blocks) // ##CROSS: legacy sync
-	synced   atomic.Bool // Flag whether we're considered synchronised (enables transaction processing)
+	synced    atomic.Bool // Flag whether we're considered synchronised (enables transaction processing)
 
 	database ethdb.Database
 	txpool   txPool
@@ -266,40 +264,16 @@ func newHandler(config *handlerConfig) (*handler, error) {
 	}
 	// ##
 
-	if config.Sync == ethconfig.FullSync {
-		// The database seems empty as the current block is the genesis. Yet the snap
-		// block is ahead, so snap sync was enabled for this node at a certain point.
-		// The scenarios where this can happen is
-		// * if the user manually (or via a bad block) rolled back a snap sync node
-		//   below the sync point.
-		// * the last snap sync is not finished while user specifies a full sync this
-		//   time. But we don't have any recent state for full sync.
-		// In these cases however it's safe to reenable snap sync.
-		fullBlock, snapBlock := h.chain.CurrentBlock(), h.chain.CurrentSnapBlock()
-		if fullBlock.Number.Uint64() == 0 && snapBlock.Number.Uint64() > 0 {
-			h.snapSync.Store(true)
-			log.Warn("Switch sync mode from full sync to snap sync", "reason", "snap sync incomplete")
-		} else if !h.chain.HasState(fullBlock.Root) {
-			h.snapSync.Store(true)
-			log.Warn("Switch sync mode from full sync to snap sync", "reason", "head state missing")
-		}
-	} else {
-		head := h.chain.CurrentBlock()
-		if head.Number.Uint64() > 0 && h.chain.HasState(head.Root) {
-			log.Info("Switch sync mode from snap sync to full sync", "reason", "snap sync complete")
-		} else {
-			// If snap sync was requested and our database is empty, grant it
-			h.snapSync.Store(true)
-			log.Info("Enabled snap sync", "head", head.Number, "hash", head.Hash())
-		}
+	// Construct the downloader (long sync)
+	snapV2 := resolveSnapV2(config.SnapV2, config.Chain.Config(), config.Database)
+	h.downloader = downloader.New(config.Database, config.Sync, h.chain, h.removePeer, h.enableSyncedFeatures, snapV2)
+	if h.downloader.ConfigSyncMode() == ethconfig.SnapSync {
+		log.Info("Selected snap sync state syncer", "version", h.downloader.SnapSyncVersion())
 	}
-
 	// If snap sync is requested but snapshots are disabled, fail loudly
-	if h.snapSync.Load() && (config.Chain.Snapshots() == nil && config.Chain.TrieDB().Scheme() == rawdb.HashScheme) {
+	if h.downloader.ConfigSyncMode() == ethconfig.SnapSync && (config.Chain.Snapshots() == nil && config.Chain.TrieDB().Scheme() == rawdb.HashScheme) {
 		return nil, errors.New("snap sync not supported with snapshots disabled")
 	}
-	// Construct the downloader (long sync)
-	h.downloader = downloader.New(config.Database, h.eventMux, h.chain, h.removePeer, h.enableSyncedFeatures, h.disableSnapSync)
 
 	// ##CROSS: legacy sync
 	// Construct the fetcher (short sync)
@@ -473,14 +447,13 @@ func (h *handler) runEthPeer(peer *eth.Peer, handler eth.Handler) error {
 		return err
 	}
 	reject := false // reserved peer slots
-	// ##CROSS: legacy sync
-	if h.snapSync.Load() {
+	if h.downloader.ConfigSyncMode() == ethconfig.SnapSync {
 		// A peer is useful to the active state syncer only if it offers the snap
 		// extension at (or above) the syncer's version. Non-snap peers AND peers
 		// stuck on an older snap version (e.g. snap/1 while we sync via snap/2)
 		// are both "non-usable": the node still serves them, but they must not be
 		// allowed to fill the slots reserved for peers that can serve the sync.
-		minVersion := h.downloader.SnapSyncer.Version()
+		minVersion := h.downloader.SnapSyncVersion()
 		usable := snap != nil && snap.Version() >= minVersion
 		if !usable {
 			// Reserve roughly half the slots for usable peers: only allow up to 5
@@ -490,7 +463,6 @@ func (h *handler) runEthPeer(peer *eth.Peer, handler eth.Handler) error {
 			}
 		}
 	}
-	// ##
 	// Ignore maxPeers if this is a trusted peer
 	if !peer.Peer.Info().Network.Trusted {
 		if reject || h.peers.len() >= h.maxPeers {
@@ -522,7 +494,7 @@ func (h *handler) runEthPeer(peer *eth.Peer, handler eth.Handler) error {
 		return err
 	}
 	if snap != nil {
-		if err := h.downloader.SnapSyncer.Register(snap); err != nil {
+		if err := h.downloader.RegisterSnapPeer(snap); err != nil {
 			peer.Log().Error("Failed to register peer in snap syncer", "err", err)
 			return err
 		}
@@ -650,7 +622,7 @@ func (h *handler) unregisterPeer(id string) {
 
 	// Remove the `snap` extension if it exists
 	if peer.snapExt != nil {
-		h.downloader.SnapSyncer.Unregister(id)
+		h.downloader.UnregisterSnapPeer(peer.snapExt.Peer)
 	}
 	h.downloader.UnregisterPeer(id)
 	h.txFetcher.Drop(id)
@@ -751,7 +723,7 @@ func (h *handler) Start(maxPeers int) {
 	// ##CROSS: disable new sync
 	// broadcast block range
 	// h.wg.Add(1)
-	// h.blockRange = newBlockRangeState(h.chain, h.eventMux)
+	// h.blockRange = newBlockRangeState(h.chain, h.downloader)
 	// go h.blockRangeLoop(h.blockRange)
 	// ##
 
@@ -933,33 +905,25 @@ func (h *handler) enableSyncedFeatures() {
 	h.synced.Store(true)
 }
 
-// ##CROSS: legacy sync
-// disableSnapSync turns off snap sync once the downloader commits the pivot block.
-// It doesn't mark the node as synced, because the blocks after the pivot are not imported yet.
-func (h *handler) disableSnapSync() {
-	if h.snapSync.CompareAndSwap(true, false) {
-		log.Info("Snap sync pivot committed, auto disabling future snap cycles")
-	}
-}
-
-// ##
-
 // blockRangeState holds the state of the block range update broadcasting mechanism.
 type blockRangeState struct {
 	prev    eth.BlockRangeUpdatePacket
 	next    atomic.Pointer[eth.BlockRangeUpdatePacket]
 	headCh  chan core.ChainHeadEvent
 	headSub event.Subscription
-	syncSub *event.TypeMuxSubscription
+	syncCh  chan downloader.SyncEvent
+	syncSub event.Subscription
 }
 
-func newBlockRangeState(chain *core.BlockChain, typeMux *event.TypeMux) *blockRangeState {
+func newBlockRangeState(chain *core.BlockChain, dl *downloader.Downloader) *blockRangeState {
 	headCh := make(chan core.ChainHeadEvent, chainHeadChanSize)
 	headSub := chain.SubscribeChainHeadEvent(headCh)
-	syncSub := typeMux.Subscribe(downloader.StartEvent{}, downloader.DoneEvent{}, downloader.FailedEvent{})
+	syncCh := make(chan downloader.SyncEvent, 16)
+	syncSub := dl.SubscribeSyncEvents(syncCh)
 	st := &blockRangeState{
 		headCh:  headCh,
 		headSub: headSub,
+		syncCh:  syncCh,
 		syncSub: syncSub,
 	}
 	st.update(chain, chain.CurrentBlock())
@@ -975,11 +939,8 @@ func (h *handler) blockRangeLoop(st *blockRangeState) {
 
 	for {
 		select {
-		case ev := <-st.syncSub.Chan():
-			if ev == nil {
-				continue
-			}
-			if _, ok := ev.Data.(downloader.StartEvent); ok && h.snapSync.Load() {
+		case ev := <-st.syncCh:
+			if ev.Type == downloader.SyncStarted && ev.Mode == ethconfig.SnapSync {
 				h.blockRangeWhileSnapSyncing(st)
 			}
 		case <-st.headCh:
@@ -1007,12 +968,8 @@ func (h *handler) blockRangeWhileSnapSyncing(st *blockRangeState) {
 				h.broadcastBlockRange(st)
 			}
 		// back to processing head block updates when sync is done
-		case ev := <-st.syncSub.Chan():
-			if ev == nil {
-				continue
-			}
-			switch ev.Data.(type) {
-			case downloader.FailedEvent, downloader.DoneEvent:
+		case ev := <-st.syncCh:
+			if ev.Type == downloader.SyncFailed || ev.Type == downloader.SyncCompleted {
 				return
 			}
 		// ignore head updates, but exit when the subscription ends

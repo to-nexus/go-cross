@@ -41,6 +41,7 @@ import (
 type Backend interface {
 	BlockChain() *core.BlockChain
 	TxPool() *txpool.TxPool
+	SubscribeSyncEvents(ch chan<- downloader.SyncEvent) event.Subscription // ##CROSS: legacy sync
 }
 
 // Miner is the main object which takes care of submitting new work to consensus
@@ -85,33 +86,26 @@ func New(eth Backend, config *minerconfig.Config, chainConfig *params.ChainConfi
 func (miner *Miner) update() {
 	defer miner.wg.Done()
 
-	events := miner.mux.Subscribe(downloader.StartEvent{}, downloader.DoneEvent{}, downloader.FailedEvent{})
+	syncCh := make(chan downloader.SyncEvent, 16)
+	syncSub := miner.eth.SubscribeSyncEvents(syncCh)
+	defer syncSub.Unsubscribe()
+
 	// ##CROSS: istanbul
 	// Keep Istanbul running during sync.
 	// A node that is behind only sends stale messages that others ignore, and it follows the imported heads.
 	if miner.worker.istanbulBackend != nil {
-		events.Unsubscribe()
+		syncSub.Unsubscribe()
+		syncCh = nil
 	}
 	// ##
-	defer func() {
-		if !events.Closed() {
-			events.Unsubscribe()
-		}
-	}()
 
 	shouldStart := false
 	canStart := true
-	dlEventCh := events.Chan()
 	for {
 		select {
-		case ev := <-dlEventCh:
-			if ev == nil {
-				// Unsubscription done, stop listening
-				dlEventCh = nil
-				continue
-			}
-			switch ev.Data.(type) {
-			case downloader.StartEvent:
+		case ev := <-syncCh:
+			switch ev.Type {
+			case downloader.SyncStarted:
 				wasMining := miner.Mining()
 				miner.worker.stop()
 				canStart = false
@@ -123,7 +117,7 @@ func (miner *Miner) update() {
 				miner.worker.syncing.Store(true)
 				log.Warn("downloader Start")
 
-			case downloader.FailedEvent:
+			case downloader.SyncFailed:
 				canStart = true
 				if shouldStart {
 					miner.worker.start()
@@ -131,7 +125,7 @@ func (miner *Miner) update() {
 				miner.worker.syncing.Store(false)
 				log.Warn("downloader Failed")
 
-			case downloader.DoneEvent:
+			case downloader.SyncCompleted:
 				canStart = true
 				if shouldStart {
 					miner.worker.start()
@@ -139,7 +133,8 @@ func (miner *Miner) update() {
 				miner.worker.syncing.Store(false)
 
 				// Stop reacting to downloader events
-				events.Unsubscribe()
+				syncSub.Unsubscribe()
+				syncCh = nil
 				log.Warn("downloader Done")
 			}
 		case <-miner.startCh:

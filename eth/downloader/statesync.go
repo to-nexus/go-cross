@@ -20,6 +20,7 @@ import (
 	"sync"
 
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/eth/protocols/snap"
 	"github.com/ethereum/go-ethereum/log"
 )
 
@@ -58,7 +59,7 @@ func (d *Downloader) stateFetcher() {
 // runStateSync runs a state synchronisation until it completes or another root
 // hash is requested to be switched over to.
 func (d *Downloader) runStateSync(s *stateSync) *stateSync {
-	log.Trace("State sync starting", "root", s.pivot.Root)
+	log.Trace("State sync starting", "pivot", s.pivot.Hash(), "number", s.pivot.Number)
 
 	go s.run()
 	defer s.Cancel()
@@ -75,7 +76,7 @@ func (d *Downloader) runStateSync(s *stateSync) *stateSync {
 }
 
 // stateSync schedules requests for downloading a particular state trie defined
-// by a given state root.
+// by a given pivot header.
 type stateSync struct {
 	d     *Downloader   // Downloader instance to access and manage current peerset
 	pivot *types.Header // Pivot header currently being synced
@@ -104,8 +105,13 @@ func newStateSync(d *Downloader, pivot *types.Header) *stateSync {
 // finish.
 func (s *stateSync) run() {
 	close(s.started)
-	s.err = s.d.SnapSyncer.Sync(s.pivot, s.cancel)
-	close(s.done)
+	defer close(s.done)
+
+	// snap/2 heals with block access lists, which only exist from Amsterdam on
+	if s.d.snapSyncer.Version() == snap.SNAP2 && !s.d.blockchain.Config().IsAmsterdam(s.pivot.Number, s.pivot.Time) {
+		log.Error("Snap/2 sync pivot predates Amsterdam, healing will lack block access lists", "pivot", s.pivot.Number)
+	}
+	s.err = s.d.snapSyncer.Sync(s.pivot, s.cancel)
 }
 
 // Wait blocks until the sync is done or canceled.
