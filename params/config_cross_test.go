@@ -38,3 +38,12 @@ func TestCrossBlobConfig(t *testing.T) {
 		}
 	}
 }
+
+// Tests that Amsterdam is rejected on Istanbul chains.
+func TestIstanbulRejectsAmsterdam(t *testing.T) {
+	config := *CrossTestChainConfig
+	assert.NoError(t, config.CheckConfigForkOrder())
+
+	config.AmsterdamTime = newUint64(0)
+	assert.ErrorContains(t, config.CheckConfigForkOrder(), "amsterdam is not supported on istanbul chains")
+}

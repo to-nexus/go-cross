@@ -22,7 +22,6 @@ import (
 	"github.com/ethereum/go-ethereum/eth/ethconfig"
 	"github.com/ethereum/go-ethereum/eth/protocols/eth"
 	"github.com/ethereum/go-ethereum/event"
-	"github.com/ethereum/go-ethereum/miner/minerconfig"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/stretchr/testify/require"
@@ -235,30 +234,26 @@ func newIstanbulMiner(t *testing.T) (*Miner, *syncBackend) {
 	require.NoError(t, err)
 	require.True(t, config.IsIstanbulPoSA(header.Number, header.Time))
 
-	mux := new(event.TypeMux)
 	backend := new(syncBackend)
-	miner := &Miner{
-		mux:     mux,
-		eth:     backend,
-		exitCh:  make(chan struct{}),
-		startCh: make(chan struct{}),
-		stopCh:  make(chan struct{}),
-		worker: &worker{
-			chain:           chain,
-			chainConfig:     &config,
-			istanbulBackend: engine,
-			startCh:         make(chan struct{}, 2),
-			exitCh:          make(chan struct{}),
-		},
+	miner := &Miner{chainConfig: &config, engine: engine, chain: chain}
+	miner.worker = &worker{
+		miner:           miner,
+		eth:             backend,
+		chain:           chain,
+		chainConfig:     &config,
+		istanbulBackend: engine,
+		startCh:         make(chan struct{}, 2),
+		exitCh:          make(chan struct{}),
+		minerStartCh:    make(chan struct{}),
+		minerStopCh:     make(chan struct{}),
 	}
-	miner.wg.Add(1)
-	go miner.update()
+	miner.worker.wg.Add(1)
+	go miner.worker.update()
 	t.Cleanup(func() {
 		miner.Close()
 		if engine.Started() {
 			require.NoError(t, engine.Stop())
 		}
-		mux.Stop()
 	})
 	miner.Stop() // Returns once update has set up its downloader subscription.
 	return miner, backend
@@ -330,10 +325,8 @@ func TestWorker_BuildImportParity(t *testing.T) {
 	require.NoError(t, err)
 	defer pool.Close()
 
-	minerConfig := &minerconfig.Config{Recommit: time.Second, GasCeil: 30_000_000, GasPrice: big.NewInt(params.GWei)}
-	w := newWorker(minerConfig, &config, engine, &testWorkerBackend{chain: chain, txPool: pool}, new(event.TypeMux), false)
-	defer w.close()
-	w.setEtherbase(address)
+	w := New(&testWorkerBackend{chain: chain, txPool: pool}, Config{Recommit: time.Second, GasCeil: 30_000_000, GasPrice: big.NewInt(params.GWei)}, engine)
+	defer w.Close()
 
 	// Contract creation, a call that emits a log, a legacy transfer and a fee
 	// delegated call, followed by the system transactions of the engine.
@@ -395,16 +388,16 @@ func TestWorker_BuildImportParity(t *testing.T) {
 	genesisHash := chain.Genesis().Hash()
 
 	t.Run("generateWork", func(t *testing.T) {
-		res := w.generateWork(&generateParams{timestamp: uint64(time.Now().Unix()), coinbase: address, parentHash: genesisHash}, false)
+		res := w.generateWork(context.Background(), &generateParams{timestamp: uint64(time.Now().Unix()), coinbase: address, parentHash: genesisHash}, false)
 		require.NoError(t, res.err)
 		require.Greater(t, len(res.block.Transactions()), len(txs), "missing system transactions")
 		importBlock(res.block, res.receipts)
 	})
 	t.Run("legacy commit", func(t *testing.T) {
-		env, err := w.prepareWork(&generateParams{timestamp: uint64(time.Now().Unix()), coinbase: address, parentHash: genesisHash}, false)
+		env, err := w.prepareWork(context.Background(), &generateParams{timestamp: uint64(time.Now().Unix()), coinbase: address, parentHash: genesisHash}, false)
 		require.NoError(t, err)
 		defer env.discard()
-		require.NoError(t, w.fillTransactions(nil, env))
+		require.NoError(t, w.fillTransactions(context.Background(), nil, env))
 		require.Equal(t, len(txs), env.tcount)
 
 		body := types.Body{Transactions: env.txs}

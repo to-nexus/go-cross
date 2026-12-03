@@ -995,6 +995,13 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 		}
 	}
 
+	// ##CROSS: istanbul
+	// The Istanbul block building and import don't support Amsterdam yet.
+	if c.Istanbul != nil && c.AmsterdamTime != nil {
+		return errors.New("unsupported fork: amsterdam is not supported on istanbul chains")
+	}
+	// ##
+
 	// Check that all forks with blobs explicitly define the blob schedule configuration.
 	bsc := c.BlobScheduleConfig
 	if bsc == nil {
