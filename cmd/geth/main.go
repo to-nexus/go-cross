@@ -91,7 +91,7 @@ var (
 		// ##
 		utils.GCModeFlag,
 		utils.SnapshotFlag,
-		utils.SnapV2Flag,
+		// utils.SnapV2Flag, // ##CROSS: legacy sync
 		utils.TransactionHistoryFlag,
 		utils.ChainHistoryFlag,
 		utils.LogHistoryFlag,

@@ -791,12 +791,6 @@ func (s *Ethereum) Stop() error {
 }
 
 // ##CROSS: legacy sync
-// SyncMode retrieves the current sync mode, either explicitly set, or derived
-// from the chain status.
-func (s *Ethereum) SyncMode() ethconfig.SyncMode {
-	return s.handler.downloader.ConfigSyncMode()
-}
-
 // SubscribeSyncEvents subscribes to the sync events of the downloader.
 func (s *Ethereum) SubscribeSyncEvents(ch chan<- downloader.SyncEvent) event.Subscription {
 	return s.handler.downloader.SubscribeSyncEvents(ch)
