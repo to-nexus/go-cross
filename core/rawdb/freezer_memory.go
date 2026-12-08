@@ -410,6 +410,12 @@ func (f *MemoryFreezer) TruncateTail(group string, tail uint64) (uint64, error) 
 	if prev >= tail {
 		return prev, nil
 	}
+	// ##CROSS: blob sidecars
+	// Blob pruning reads the head without this lock, so it must not move the head.
+	if group == ChainFreezerBlobSidecarGroup && f.items <= tail {
+		return prev, nil
+	}
+	// ##
 	for _, table := range f.tables {
 		if table.config.tailGroup != group {
 			continue

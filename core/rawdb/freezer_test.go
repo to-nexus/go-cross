@@ -399,6 +399,53 @@ func TestFreezer_AdditionTables(t *testing.T) {
 	require.Equal(t, uint64(5), frozen)
 }
 
+// TestFreezer_BlobTailAboveHead checks that blob pruning can't move the head when
+// the head was truncated after the pruner read it.
+func TestFreezer_BlobTailAboveHead(t *testing.T) {
+	appendAll := func(f ethdb.AncientStore, from, to uint64) error {
+		_, err := f.ModifyAncients(func(op ethdb.AncientWriteOp) error {
+			for i := from; i < to; i++ {
+				for kind := range chainFreezerTableConfigs {
+					if err := op.AppendRaw(kind, i, []byte{1}); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		})
+		return err
+	}
+	file, _ := newFreezerForTesting(t, chainFreezerTableConfigs)
+	for name, f := range map[string]ethdb.AncientStore{"file": file, "memory": NewMemoryFreezer(false, chainFreezerTableConfigs)} {
+		t.Run(name, func(t *testing.T) {
+			defer f.Close()
+			require.NoError(t, appendAll(f, 0, 10))
+			_, err := f.TruncateHead(5)
+			require.NoError(t, err)
+
+			// The pruner saw head 10 and asks for tail 8.
+			prev, err := f.TruncateTail(ChainFreezerBlobSidecarGroup, 8)
+			require.NoError(t, err)
+			require.Zero(t, prev)
+			head, err := f.Ancients()
+			require.NoError(t, err)
+			require.Equal(t, uint64(5), head)
+			tail, err := f.Tail(ChainFreezerBlobSidecarGroup)
+			require.NoError(t, err)
+			require.Zero(t, tail)
+
+			// Freezing continues from the head, and pruning below the head still works.
+			require.NoError(t, appendAll(f, 5, 6))
+			_, err = f.TruncateTail(ChainFreezerBlobSidecarGroup, 3)
+			require.NoError(t, err)
+			_, err = f.Ancient(ChainFreezerBlobSidecarTable, 2)
+			require.Error(t, err)
+			_, err = f.Ancient(ChainFreezerBlobSidecarTable, 3)
+			require.NoError(t, err)
+		})
+	}
+}
+
 // appendCrossTables appends the item to the go-cross chain freezer tables.
 func appendCrossTables(op ethdb.AncientWriteOp, i uint64, item []byte) error {
 	if err := op.AppendRaw(ChainFreezerDifficultyTable, i, item); err != nil {
