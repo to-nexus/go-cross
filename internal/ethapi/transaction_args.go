@@ -145,6 +145,13 @@ func (args *TransactionArgs) setDefaults(ctx context.Context, b Backend, config 
 			return errors.New(`authorizationList provided for contract creation, but "to" field is missing`)
 		}
 	}
+	// ##CROSS: fix upstream 3dee18e71
+	for i, auth := range args.AuthorizationList {
+		if auth.V > 1 {
+			return fmt.Errorf("authorization %d: %w", i, types.ErrInvalidYParity)
+		}
+	}
+	// ##
 
 	if args.Gas == nil {
 		// These fields are immutable during the estimation, safe to
