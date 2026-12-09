@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"slices"
 	"time"
 
 	"github.com/ethereum/go-ethereum/core/types"
@@ -100,7 +99,8 @@ func (f *Freezer) findDifficultyMigrationHead() uint64 {
 		if kind == ChainFreezerDifficultyTable {
 			continue
 		}
-		if slices.Contains(additionTables, kind) && EmptyTable(table) {
+		// Skip a freshly added table, it is aligned to the common head later.
+		if table.items.Load() == 0 {
 			continue
 		}
 		head = min(head, table.items.Load())
@@ -112,12 +112,12 @@ func (f *Freezer) findDifficultyMigrationHead() uint64 {
 }
 
 func (f *Freezer) resetDifficultyTable(diffs *freezerTable) (*freezerTable, error) {
-	next, err := diffs.resetItems(0)
-	if err != nil {
+	diffs.lock.Lock()
+	defer diffs.lock.Unlock()
+	if err := diffs.resetTo(0); err != nil {
 		return nil, err
 	}
-	f.tables[ChainFreezerDifficultyTable] = next
-	return next, nil
+	return diffs, nil
 }
 
 func (f *Freezer) difficultyAt(diffs *freezerTable, number uint64) (*big.Int, error) {

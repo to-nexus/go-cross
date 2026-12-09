@@ -57,7 +57,7 @@ func TestMakeGenesisCommand(t *testing.T) {
 		assert.Greater(t, len(genesis.Alloc[contracts.BridgeAddr].Storage), 1, "the bridge must be initialized")
 
 		db := rawdb.NewMemoryDatabase()
-		_, err = genesis.Commit(db, triedb.NewDatabase(db, nil))
+		_, err = genesis.Commit(db, triedb.NewDatabase(db, nil), nil)
 		require.NoError(t, err)
 	})
 
@@ -89,7 +89,7 @@ func TestMakeGenesisCommand(t *testing.T) {
 		assert.Equal(t, new(uint64), genesis.Config.OsakaTime)
 		assert.Equal(t, params.DefaultBlobSchedule, genesis.Config.BlobScheduleConfig)
 		db := rawdb.NewMemoryDatabase()
-		_, err = genesis.Commit(db, triedb.NewDatabase(db, nil))
+		_, err = genesis.Commit(db, triedb.NewDatabase(db, nil), nil)
 		require.NoError(t, err)
 	})
 
@@ -117,7 +117,7 @@ func TestMakeGenesisCommand(t *testing.T) {
 		assert.Greater(t, len(genesis.Alloc[contracts.BridgeAddr].Storage), 1, "the bridge must be initialized")
 
 		db := rawdb.NewMemoryDatabase()
-		_, err = genesis.Commit(db, triedb.NewDatabase(db, nil))
+		_, err = genesis.Commit(db, triedb.NewDatabase(db, nil), nil)
 		require.NoError(t, err)
 	})
 

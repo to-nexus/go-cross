@@ -337,100 +337,121 @@ func TestFreezerConcurrentReadonly(t *testing.T) {
 
 // ##CROSS: additional database tables
 func TestFreezer_AdditionTables(t *testing.T) {
-	dir := t.TempDir()
-	// Open non-readonly freezer and fill individual tables
-	// with different amount of data.
-	f, err := NewFreezer(dir, "", false, 2049, map[string]freezerTableConfig{"o1": {true, true}, "o2": {true, true}})
-	if err != nil {
-		t.Fatal("can't open freezer", err)
-	}
-
-	var item = make([]byte, 1024)
+	var (
+		dir    = t.TempDir()
+		item   = make([]byte, 1024)
+		base   = map[string]freezerTableConfig{"o1": {true, "g"}, "o2": {true, "g"}}
+		tables = map[string]freezerTableConfig{"o1": {true, "g"}, "o2": {true, "g"}, "a1": {true, "a"}}
+	)
+	// Fill the existing tables before the new table is added.
+	f, err := NewFreezer(dir, "", false, 2049, base)
+	require.NoError(t, err)
 	_, err = f.ModifyAncients(func(op ethdb.AncientWriteOp) error {
-		if err := op.AppendRaw("o1", 0, item); err != nil {
+		if err := appendSameItem(op, []string{"o1", "o2"}, 0, item); err != nil {
 			return err
 		}
-		if err := op.AppendRaw("o1", 1, item); err != nil {
-			return err
-		}
-		if err := op.AppendRaw("o2", 0, item); err != nil {
-			return err
-		}
-		if err := op.AppendRaw("o2", 1, item); err != nil {
-			return err
-		}
-		return nil
+		return appendSameItem(op, []string{"o1", "o2"}, 1, item)
 	})
 	require.NoError(t, err)
 	require.NoError(t, f.Close())
 
-	// check read only
-	additionTablesDefault := make([]string, len(additionTables))
-	copy(additionTablesDefault, additionTables)
-	additionTables = []string{"a1"}
-	t.Cleanup(func() {
-		additionTables = additionTablesDefault
-	})
-	f, err = NewFreezer(dir, "", true, 2049, map[string]freezerTableConfig{"o1": {true, true}, "o2": {true, true}, "a1": {true, true}})
+	// The new table starts at the common head.
+	f, err = NewFreezer(dir, "", false, 2049, tables)
 	require.NoError(t, err)
-	require.NoError(t, f.Close())
-
-	f, err = NewFreezer(dir, "", false, 2049, map[string]freezerTableConfig{"o1": {true, true}, "o2": {true, true}, "a1": {true, true}})
-	require.NoError(t, err)
-	frozen, _ := f.Ancients()
-	require.NoError(t, f.ResetTable("a1", frozen, true))
 	_, err = f.ModifyAncients(func(op ethdb.AncientWriteOp) error {
-		if err := appendSameItem(op, []string{"o1", "o2", "a1"}, 2, item); err != nil {
-			return err
-		}
-		if err := appendSameItem(op, []string{"o1", "o2", "a1"}, 3, item); err != nil {
-			return err
-		}
-		if err := appendSameItem(op, []string{"o1", "o2", "a1"}, 4, item); err != nil {
-			return err
+		for i := uint64(2); i < 5; i++ {
+			if err := appendSameItem(op, []string{"o1", "o2", "a1"}, i, item); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
 	require.NoError(t, err)
-
-	// check additional table boundary
 	_, err = f.Ancient("a1", 1)
 	require.Error(t, err)
 	actual, err := f.Ancient("a1", 2)
 	require.NoError(t, err)
 	require.Equal(t, item, actual)
 
-	// truncate additional table, and check boundary
-	_, err = f.TruncateTableTail("o1", 3)
-	require.Error(t, err)
-	_, err = f.TruncateTableTail("a1", 3)
+	// The new table is pruned on its own tail group.
+	_, err = f.TruncateTail("a", 3)
 	require.NoError(t, err)
+	_, err = f.Ancient("a1", 2)
+	require.Error(t, err)
+	_, err = f.Ancient("o1", 2)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	// The boundary is kept after reopening.
+	f, err = NewFreezer(dir, "", true, 2049, tables)
+	require.NoError(t, err)
+	defer f.Close()
 	_, err = f.Ancient("a1", 2)
 	require.Error(t, err)
 	actual, err = f.Ancient("a1", 3)
 	require.NoError(t, err)
 	require.Equal(t, item, actual)
+	tail, err := f.Tail("a")
+	require.NoError(t, err)
+	require.Equal(t, uint64(3), tail)
+	frozen, err := f.Ancients()
+	require.NoError(t, err)
+	require.Equal(t, uint64(5), frozen)
+}
 
-	// check additional table head
-	ancients, err := f.TableAncients("a1")
-	require.NoError(t, err)
-	require.Equal(t, uint64(5), ancients)
-	require.NoError(t, f.Close())
+// TestFreezer_BlobTailAboveHead checks that blob pruning can't move the head when
+// the head was truncated after the pruner read it.
+func TestFreezer_BlobTailAboveHead(t *testing.T) {
+	appendAll := func(f ethdb.AncientStore, from, to uint64) error {
+		_, err := f.ModifyAncients(func(op ethdb.AncientWriteOp) error {
+			for i := from; i < to; i++ {
+				for kind := range chainFreezerTableConfigs {
+					if err := op.AppendRaw(kind, i, []byte{1}); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		})
+		return err
+	}
+	file, _ := newFreezerForTesting(t, chainFreezerTableConfigs)
+	for name, f := range map[string]ethdb.AncientStore{"file": file, "memory": NewMemoryFreezer(false, chainFreezerTableConfigs)} {
+		t.Run(name, func(t *testing.T) {
+			defer f.Close()
+			require.NoError(t, appendAll(f, 0, 10))
+			_, err := f.TruncateHead(5)
+			require.NoError(t, err)
 
-	// reopen and read
-	f, err = NewFreezer(dir, "", true, 2049, map[string]freezerTableConfig{"o1": {true, true}, "o2": {true, true}, "a1": {true, true}})
-	require.NoError(t, err)
+			// The pruner saw head 10 and asks for tail 8.
+			prev, err := f.TruncateTail(ChainFreezerBlobSidecarGroup, 8)
+			require.NoError(t, err)
+			require.Zero(t, prev)
+			head, err := f.Ancients()
+			require.NoError(t, err)
+			require.Equal(t, uint64(5), head)
+			tail, err := f.Tail(ChainFreezerBlobSidecarGroup)
+			require.NoError(t, err)
+			require.Zero(t, tail)
 
-	// recheck additional table boundary
-	_, err = f.Ancient("a1", 2)
-	require.Error(t, err)
-	actual, err = f.Ancient("a1", 3)
-	require.NoError(t, err)
-	require.Equal(t, item, actual)
-	ancients, err = f.TableAncients("a1")
-	require.NoError(t, err)
-	require.Equal(t, uint64(5), ancients)
-	require.NoError(t, f.Close())
+			// Freezing continues from the head, and pruning below the head still works.
+			require.NoError(t, appendAll(f, 5, 6))
+			_, err = f.TruncateTail(ChainFreezerBlobSidecarGroup, 3)
+			require.NoError(t, err)
+			_, err = f.Ancient(ChainFreezerBlobSidecarTable, 2)
+			require.Error(t, err)
+			_, err = f.Ancient(ChainFreezerBlobSidecarTable, 3)
+			require.NoError(t, err)
+		})
+	}
+}
+
+// appendCrossTables appends the item to the go-cross chain freezer tables.
+func appendCrossTables(op ethdb.AncientWriteOp, i uint64, item []byte) error {
+	if err := op.AppendRaw(ChainFreezerDifficultyTable, i, item); err != nil {
+		return err
+	}
+	return op.AppendRaw(ChainFreezerBlobSidecarTable, i, item)
 }
 
 func appendSameItem(op ethdb.AncientWriteOp, tables []string, i uint64, item []byte) error {
@@ -486,6 +507,139 @@ func checkAncientCount(t *testing.T, f *Freezer, kind string, n uint64) {
 	}
 }
 
+// TestChainFreezerBALAlignment exercises the new-table alignment path: a chain
+// freezer is first opened with the legacy table set (no BAL), populated with a
+// few blocks and closed. It is then re-opened with the full chain freezer
+// table set (which includes the BAL column). The expectation is that the BAL
+// table is fast-forwarded to the existing head without disturbing the body /
+// receipt tables, and that subsequent writes append cleanly across all tables.
+func TestChainFreezerBALAlignment(t *testing.T) {
+	dir := t.TempDir()
+
+	// Build a "legacy" subset of the chain freezer table set, omitting BAL.
+	legacyTables := make(map[string]freezerTableConfig)
+	for name, cfg := range chainFreezerTableConfigs {
+		if name == ChainFreezerBALTable {
+			continue
+		}
+		legacyTables[name] = cfg
+	}
+
+	// First open: legacy config. Fill in `items` blocks of dummy data.
+	const items = uint64(10)
+	payload := bytes.Repeat([]byte{0xab}, 64)
+
+	f, err := NewFreezer(dir, "", false, 2049, legacyTables)
+	if err != nil {
+		t.Fatalf("can't open legacy freezer: %v", err)
+	}
+	if _, err := f.ModifyAncients(func(op ethdb.AncientWriteOp) error {
+		for i := uint64(0); i < items; i++ {
+			if err := op.AppendRaw(ChainFreezerHashTable, i, payload); err != nil {
+				return err
+			}
+			if err := op.AppendRaw(ChainFreezerHeaderTable, i, payload); err != nil {
+				return err
+			}
+			if err := op.AppendRaw(ChainFreezerBodiesTable, i, payload); err != nil {
+				return err
+			}
+			if err := op.AppendRaw(ChainFreezerReceiptTable, i, payload); err != nil {
+				return err
+			}
+			if err := appendCrossTables(op, i, payload); err != nil { // ##CROSS: legacy sync, blob sidecars
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("legacy write failed: %v", err)
+	}
+	if got, _ := f.Ancients(); got != items {
+		t.Fatalf("legacy head: got %d, want %d", got, items)
+	}
+	require.NoError(t, f.Close())
+
+	// Re-open with the full chain freezer table set, which now includes BAL.
+	// repair() should detect the empty BAL table and fast-forward it to the
+	// existing head rather than truncating everyone down to zero.
+	f, err = NewFreezer(dir, "", false, 2049, chainFreezerTableConfigs)
+	if err != nil {
+		t.Fatalf("can't re-open freezer with BAL added: %v", err)
+	}
+	defer f.Close()
+
+	// The head must be preserved.
+	if got, _ := f.Ancients(); got != items {
+		t.Fatalf("head after re-open: got %d, want %d", got, items)
+	}
+	// Existing data must still be readable in full.
+	for i := uint64(0); i < items; i++ {
+		for _, kind := range []string{
+			ChainFreezerHashTable, ChainFreezerHeaderTable,
+			ChainFreezerBodiesTable, ChainFreezerReceiptTable,
+		} {
+			got, err := f.Ancient(kind, i)
+			if err != nil {
+				t.Fatalf("read %s[%d]: %v", kind, i, err)
+			}
+			if !bytes.Equal(got, payload) {
+				t.Fatalf("read %s[%d]: payload mismatch", kind, i)
+			}
+		}
+	}
+	// The block-data tail must be unchanged (no spurious tail bump).
+	if tail, err := f.Tail(ChainFreezerBlockDataGroup); err != nil || tail != 0 {
+		t.Fatalf("blockdata tail: got %d (err %v), want 0", tail, err)
+	}
+	// The BAL tail should equal the head — the table is empty but aligned.
+	if tail, err := f.Tail(ChainFreezerBALGroup); err != nil || tail != items {
+		t.Fatalf("BAL tail: got %d (err %v), want %d", tail, err, items)
+	}
+	// Reads to BAL for any pre-alignment block must report out-of-bounds.
+	for i := uint64(0); i < items; i++ {
+		if _, err := f.Ancient(ChainFreezerBALTable, i); err == nil {
+			t.Fatalf("reading BAL[%d] succeeded; want error (out of bounds)", i)
+		}
+	}
+	// A subsequent batch must append uniformly to every table, BAL included.
+	balPayload := []byte("real-bal")
+	if _, err := f.ModifyAncients(func(op ethdb.AncientWriteOp) error {
+		i := items
+		if err := op.AppendRaw(ChainFreezerHashTable, i, payload); err != nil {
+			return err
+		}
+		if err := op.AppendRaw(ChainFreezerHeaderTable, i, payload); err != nil {
+			return err
+		}
+		if err := op.AppendRaw(ChainFreezerBodiesTable, i, payload); err != nil {
+			return err
+		}
+		if err := op.AppendRaw(ChainFreezerReceiptTable, i, payload); err != nil {
+			return err
+		}
+		if err := appendCrossTables(op, i, payload); err != nil { // ##CROSS: legacy sync, blob sidecars
+			return err
+		}
+		if err := op.AppendRaw(ChainFreezerBALTable, i, balPayload); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("post-alignment write failed: %v", err)
+	}
+	if got, _ := f.Ancients(); got != items+1 {
+		t.Fatalf("head after post-alignment write: got %d, want %d", got, items+1)
+	}
+	got, err := f.Ancient(ChainFreezerBALTable, items)
+	if err != nil {
+		t.Fatalf("BAL[%d]: %v", items, err)
+	}
+	if !bytes.Equal(got, balPayload) {
+		t.Fatalf("BAL[%d]: got %x, want %x", items, got, balPayload)
+	}
+}
+
 func TestFreezerCloseSync(t *testing.T) {
 	t.Parallel()
 	f, _ := newFreezerForTesting(t, map[string]freezerTableConfig{"a": {noSnappy: true}, "b": {noSnappy: true}})
@@ -504,7 +658,7 @@ func TestFreezerCloseSync(t *testing.T) {
 	if err := f.SyncAncient(); err == nil {
 		t.Fatalf("want error, have nil")
 	} else if have, want := err.Error(), "[closed closed]"; have != want {
-		t.Fatalf("want %v, have %v", have, want)
+		t.Fatalf("want %v, have %v", want, have)
 	}
 }
 
@@ -513,8 +667,8 @@ func TestFreezerSuite(t *testing.T) {
 		tables := make(map[string]freezerTableConfig)
 		for _, kind := range kinds {
 			tables[kind] = freezerTableConfig{
-				noSnappy: true,
-				prunable: true,
+				noSnappy:  true,
+				tailGroup: ancienttest.TailGroup,
 			}
 		}
 		f, _ := newFreezerForTesting(t, tables)
@@ -524,13 +678,140 @@ func TestFreezerSuite(t *testing.T) {
 		tables := make(map[string]freezerTableConfig)
 		for _, kind := range kinds {
 			tables[kind] = freezerTableConfig{
-				noSnappy: true,
-				prunable: true,
+				noSnappy:  true,
+				tailGroup: ancienttest.TailGroup,
 			}
 		}
 		f, _ := newResettableFreezer(t.TempDir(), "", false, 2048, tables)
 		return f
 	})
+}
+
+// TestTruncateHeadBelowGroupTail covers rolling the head back past the tail of
+// one tail group but not another. The BAL table is pruned independently of the
+// block-data tables and therefore commonly sits at a higher tail, so a deep
+// enough head truncation lands below it. The table it applies to has nothing
+// left to keep and must end up empty at the new head, with the rest of the
+// freezer truncated consistently rather than left half-applied.
+func TestTruncateHeadBelowGroupTail(t *testing.T) {
+	var (
+		dir     = t.TempDir()
+		payload = bytes.Repeat([]byte{0xab}, 32)
+		tables  = []string{
+			ChainFreezerHashTable, ChainFreezerHeaderTable,
+			ChainFreezerBodiesTable, ChainFreezerReceiptTable, ChainFreezerBALTable,
+			ChainFreezerDifficultyTable, ChainFreezerBlobSidecarTable, // ##CROSS: legacy sync, blob sidecars
+		}
+	)
+	f, err := NewFreezer(dir, "", false, 2049, chainFreezerTableConfigs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { f.Close() }()
+
+	const items = uint64(100)
+	if _, err := f.ModifyAncients(func(op ethdb.AncientWriteOp) error {
+		for i := uint64(0); i < items; i++ {
+			for _, tbl := range tables {
+				if err := op.AppendRaw(tbl, i, payload); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Prune the BAL group far harder than the block-data group.
+	if _, err := f.TruncateTail(ChainFreezerBlockDataGroup, 10); err != nil {
+		t.Fatalf("truncating block data tail: %v", err)
+	}
+	if _, err := f.TruncateTail(ChainFreezerBALGroup, 80); err != nil {
+		t.Fatalf("truncating BAL tail: %v", err)
+	}
+	if _, err := f.TruncateTail(ChainFreezerBlobSidecarGroup, 10); err != nil { // ##CROSS: blob sidecars
+		t.Fatalf("truncating blob tail: %v", err)
+	}
+	// Cutting below every group's tail would discard data that no group had
+	// pruned, so it must be refused, and refused without touching anything.
+	if _, err := f.TruncateHead(5); err == nil {
+		t.Fatal("truncating head below every group tail succeeded, want refusal")
+	}
+	if head, _ := f.Ancients(); head != items {
+		t.Fatalf("head after refused truncation = %d, want %d", head, items)
+	}
+	for _, name := range tables {
+		if got := f.tables[name].items.Load(); got != items {
+			t.Fatalf("table %s touched by a refused truncation: items = %d, want %d", name, got, items)
+		}
+	}
+	// Roll the head back below the BAL tail, but above the block-data tail.
+	if _, err := f.TruncateHead(50); err != nil {
+		t.Fatalf("truncating head below the BAL tail: %v", err)
+	}
+	if head, _ := f.Ancients(); head != 50 {
+		t.Fatalf("head = %d, want 50", head)
+	}
+	// The BAL group follows the head down; the block-data group is untouched.
+	if tail, _ := f.Tail(ChainFreezerBALGroup); tail != 50 {
+		t.Fatalf("BAL tail = %d, want 50", tail)
+	}
+	if tail, _ := f.Tail(ChainFreezerBlockDataGroup); tail != 10 {
+		t.Fatalf("block data tail = %d, want 10", tail)
+	}
+	// Every table agrees on the head, so nothing was left half-truncated.
+	for _, name := range tables {
+		if got := f.tables[name].items.Load(); got != 50 {
+			t.Fatalf("table %s: items = %d, want 50", name, got)
+		}
+	}
+	// Block data below the new head is still readable, BAL is empty.
+	if _, err := f.Ancient(ChainFreezerBodiesTable, 49); err != nil {
+		t.Fatalf("reading body 49: %v", err)
+	}
+	if _, err := f.Ancient(ChainFreezerBALTable, 49); err == nil {
+		t.Fatal("reading BAL 49 succeeded, want out of bounds")
+	}
+	// Writing must resume cleanly across every table from the new head.
+	balPayload := []byte("post-truncate-bal")
+	if _, err := f.ModifyAncients(func(op ethdb.AncientWriteOp) error {
+		for _, tbl := range tables {
+			data := payload
+			if tbl == ChainFreezerBALTable {
+				data = balPayload
+			}
+			if err := op.AppendRaw(tbl, 50, data); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("appending after truncation: %v", err)
+	}
+	got, err := f.Ancient(ChainFreezerBALTable, 50)
+	if err != nil {
+		t.Fatalf("reading BAL 50: %v", err)
+	}
+	if !bytes.Equal(got, balPayload) {
+		t.Fatalf("BAL 50 = %x, want %x", got, balPayload)
+	}
+	// The layout has to survive a reopen.
+	if err := f.Close(); err != nil {
+		t.Fatalf("closing freezer: %v", err)
+	}
+	f, err = NewFreezer(dir, "", false, 2049, chainFreezerTableConfigs)
+	if err != nil {
+		t.Fatalf("reopening freezer: %v", err)
+	}
+	if head, _ := f.Ancients(); head != 51 {
+		t.Fatalf("head after reopen = %d, want 51", head)
+	}
+	if tail, _ := f.Tail(ChainFreezerBALGroup); tail != 50 {
+		t.Fatalf("BAL tail after reopen = %d, want 50", tail)
+	}
+	if tail, _ := f.Tail(ChainFreezerBlockDataGroup); tail != 10 {
+		t.Fatalf("block data tail after reopen = %d, want 10", tail)
+	}
 }
 
 // ##CROSS: fix upstream 7368b34a
@@ -572,38 +853,6 @@ func TestFreezer_ModifyAncients(t *testing.T) {
 
 		_, err = f.Ancient("test", 0)
 		require.NoError(t, err)
-	})
-}
-
-// ##
-
-// ##CROSS: fix upstream 12241bde
-func TestFreezerSyncAncient(t *testing.T) {
-	f, _ := newFreezerForTesting(t, freezerTestTableDef)
-	defer f.Close()
-
-	t.Run("sync ancient during reset table", func(t *testing.T) {
-		done := make(chan struct{})
-		errc := make(chan error, 1)
-		go func() {
-			defer close(errc)
-			for {
-				select {
-				case <-done:
-					return
-				default:
-				}
-				if err := f.SyncAncient(); err != nil {
-					errc <- err
-					return
-				}
-			}
-		}()
-		for range 100 {
-			require.NoError(t, f.ResetTable("test", 0, false))
-		}
-		close(done)
-		require.NoError(t, <-errc)
 	})
 }
 

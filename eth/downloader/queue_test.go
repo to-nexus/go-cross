@@ -17,6 +17,7 @@
 package downloader
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/big"
@@ -30,8 +31,12 @@ import (
 	"github.com/ethereum/go-ethereum/consensus/ethash"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/types/bal"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/eth/protocols/eth"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/trie"
 	"github.com/stretchr/testify/require"
 )
@@ -86,10 +91,18 @@ func (chain *chainData) Len() int {
 	return len(chain.blocks)
 }
 
+// unrangedPeer is a request-less Peer stub for exercising the queue directly;
+// it announces no block range, so it is handed anything.
+type unrangedPeer struct{ Peer }
+
+func (unrangedPeer) BlockRange() *eth.BlockRangeUpdatePacket { return nil }
+
 func dummyPeer(id string) *peerConnection {
 	p := &peerConnection{
-		id:      id,
-		lacking: make(map[common.Hash]struct{}),
+		id:         id,
+		peer:       unrangedPeer{},
+		lacking:    make(map[common.Hash]struct{}),
+		lackingBAL: make(map[common.Hash]struct{}),
 	}
 	return p
 }
@@ -262,6 +275,110 @@ func TestEmptyBlocks(t *testing.T) {
 	}
 }
 
+// TestBlockAccessLists tests the scheduling and delivery of the best-effort
+// block access list component: only blocks above the configured cutoff are
+// scheduled, block delivery is never held back by outstanding access lists,
+// and delivered lists are validated against the header commitment.
+func TestBlockAccessLists(t *testing.T) {
+	// Create an access list along with its header commitment
+	list := bal.BlockAccessList{{Address: common.Address{0x01}}}
+	enc, err := rlp.EncodeToBytes(&list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	balHash := crypto.Keccak256Hash(enc)
+
+	// Assemble a chain of empty-body headers committing to the access list
+	var (
+		headers = make([]*types.Header, 10)
+		hashes  = make([]common.Hash, 10)
+		parent  common.Hash
+	)
+	for i := range headers {
+		headers[i] = &types.Header{
+			ParentHash:          parent,
+			Number:              big.NewInt(int64(i + 1)),
+			Difficulty:          big.NewInt(1),
+			TxHash:              types.EmptyTxsHash,
+			UncleHash:           types.EmptyUncleHash,
+			ReceiptHash:         types.EmptyReceiptsHash,
+			BlockAccessListHash: &balHash,
+		}
+		hashes[i] = headers[i].Hash()
+		parent = hashes[i]
+	}
+	q := newQueue(16, 16)
+	q.Prepare(1, FullSync)
+
+	// Only blocks 6..10 are within the retrieval window
+	q.SetBALCutoff(6)
+	q.Schedule(headers, hashes, 1)
+	if got, exp := q.PendingBALs(), 5; got != exp {
+		t.Errorf("wrong pending access list count, got %d, exp %d", got, exp)
+	}
+	// All the bodies are empty, so reserving them creates the fetch results,
+	// which must complete without waiting for any access lists
+	peer := dummyPeer("peer-1")
+	if req, _, _ := q.ReserveBodies(peer, 10); req != nil {
+		t.Fatal("there should be no body fetch tasks remaining")
+	}
+	if got, exp := q.resultCache.countCompleted(), 10; got != exp {
+		t.Errorf("wrong processable count, got %d, exp %d", got, exp)
+	}
+	// Reserve the first two access lists and deliver one of them, with the
+	// remote peer signalling that it does not possess the other
+	req, _, _ := q.ReserveBALs(peer, 2)
+	if got, exp := len(req.Headers), 2; got != exp {
+		t.Fatalf("expected %d requests, got %d", exp, got)
+	}
+	if got, exp := req.Headers[0].Number.Uint64(), uint64(6); got != exp {
+		t.Fatalf("expected header %d, got %d", exp, got)
+	}
+	accepted, err := q.DeliverBALs(peer.id, []rlp.RawValue{enc, rlp.EmptyString}, []common.Hash{balHash, {}})
+	if accepted != 1 || err != nil {
+		t.Fatalf("unexpected delivery result, accepted %d, err %v", accepted, err)
+	}
+	if got, exp := q.balSize, common.StorageSize(len(enc)); got != exp {
+		t.Errorf("wrong access list size estimate, got %v, exp %v", got, exp)
+	}
+	// The unavailable entry should be returned to the task queue and the peer
+	// marked as not possessing it
+	if got, exp := q.PendingBALs(), 4; got != exp {
+		t.Errorf("wrong pending access list count, got %d, exp %d", got, exp)
+	}
+	if !peer.LacksBAL(hashes[6]) {
+		t.Errorf("undelivered access list not marked as lacking")
+	}
+	// An access list not matching the header commitment must be rejected and
+	// the task handed back for retrieval from a different peer
+	peer2 := dummyPeer("peer-2")
+	if req, _, _ = q.ReserveBALs(peer2, 1); req == nil {
+		t.Fatal("expected access list fetch task")
+	}
+	badEnc, _ := rlp.EncodeToBytes(&bal.BlockAccessList{{Address: common.Address{0x02}}})
+	accepted, err = q.DeliverBALs(peer2.id, []rlp.RawValue{badEnc}, []common.Hash{crypto.Keccak256Hash(badEnc)})
+	if accepted != 0 || !errors.Is(err, errInvalidBAL) {
+		t.Fatalf("unexpected delivery result, accepted %d, err %v", accepted, err)
+	}
+	if got, exp := q.PendingBALs(), 4; got != exp {
+		t.Errorf("wrong pending access list count, got %d, exp %d", got, exp)
+	}
+	// Retrieve the completed blocks: the delivered access list must be attached
+	// and all remaining tasks pruned as obsolete
+	results := q.Results(false)
+	if got, exp := len(results), 10; got != exp {
+		t.Fatalf("wrong result count, got %d, exp %d", got, exp)
+	}
+	for i, result := range results {
+		if list := result.BAL(); (list != nil) != (i == 5) {
+			t.Errorf("block %d: unexpected access list attachment: %v", i+1, list)
+		}
+	}
+	if got, exp := q.PendingBALs(), 0; got != exp {
+		t.Errorf("wrong pending access list count after delivery, got %d, exp %d", got, exp)
+	}
+}
+
 // XTestDelivery does some more extensive testing of events that happen,
 // blocks that become known and peers that make reservations and deliveries.
 // disabled since it's not really a unit-test, but can be executed to test
@@ -324,26 +441,31 @@ func XTestDelivery(t *testing.T) {
 					emptyList []*types.Header
 					txset     [][]*types.Transaction
 					uncleset  [][]*types.Header
+					bodies    []eth.BlockBody
 				)
 				numToSkip := rand.Intn(len(f.Headers))
 				for _, hdr := range f.Headers[0 : len(f.Headers)-numToSkip] {
-					txset = append(txset, world.getTransactions(hdr.Number.Uint64()))
+					txs := world.getTransactions(hdr.Number.Uint64())
+					txset = append(txset, txs)
 					uncleset = append(uncleset, emptyList)
+					txsList, _ := rlp.EncodeToRawList(txs)
+					bodies = append(bodies, eth.BlockBody{Transactions: txsList})
 				}
-				var (
-					txsHashes   = make([]common.Hash, len(txset))
-					uncleHashes = make([]common.Hash, len(uncleset))
-				)
+				hashes := eth.BlockBodyHashes{
+					TransactionRoots: make([]common.Hash, len(txset)),
+					UncleHashes:      make([]common.Hash, len(uncleset)),
+					WithdrawalRoots:  make([]common.Hash, len(txset)),
+				}
 				hasher := trie.NewStackTrie(nil)
 				for i, txs := range txset {
-					txsHashes[i] = types.DeriveSha(types.Transactions(txs), hasher)
+					hashes.TransactionRoots[i] = types.DeriveSha(types.Transactions(txs), hasher)
 				}
 				for i, uncles := range uncleset {
-					uncleHashes[i] = types.CalcUncleHash(uncles)
+					hashes.UncleHashes[i] = types.CalcUncleHash(uncles)
 				}
+
 				time.Sleep(100 * time.Millisecond)
-				_, err := q.DeliverBodies(peer.id, txset, txsHashes, uncleset, uncleHashes, nil, nil, nil)
-				if err != nil {
+				if _, err := q.DeliverBodies(peer.id, hashes, bodies); err != nil {
 					fmt.Printf("delivered %d bodies %v\n", len(txset), err)
 				}
 			} else {
@@ -476,6 +598,21 @@ func (n *network) headers(from int) []*types.Header {
 }
 
 // ##CROSS: fix upstream
+// newTestBody encodes a block body in the network format.
+func newTestBody(t *testing.T, txs []*types.Transaction, withdrawals []*types.Withdrawal, sidecars types.BlobSidecars) eth.BlockBody {
+	t.Helper()
+	enc, err := rlp.EncodeToBytes(&struct {
+		Transactions []*types.Transaction
+		Uncles       []*types.Header
+		Withdrawals  []*types.Withdrawal `rlp:"optional"`
+		Sidecars     types.BlobSidecars  `rlp:"optional"`
+	}{txs, nil, withdrawals, sidecars})
+	require.NoError(t, err)
+	var body eth.BlockBody
+	require.NoError(t, rlp.DecodeBytes(enc, &body))
+	return body
+}
+
 func TestQueue_Deliver(t *testing.T) {
 	for _, receipts := range []bool{false, true} {
 		kind := "body"
@@ -527,6 +664,7 @@ func TestQueue_Deliver(t *testing.T) {
 					header := &types.Header{
 						Number: big.NewInt(int64(i + 1)), TxHash: txHashes[i],
 						ReceiptHash: receiptHashes[i], UncleHash: types.EmptyUncleHash,
+						WithdrawalsHash: &types.EmptyWithdrawalsHash,
 					}
 					if i > 0 {
 						header.ParentHash = hashes[i-1]
@@ -534,7 +672,7 @@ func TestQueue_Deliver(t *testing.T) {
 					headers = append(headers, header)
 					hashes = append(hashes, header.Hash())
 				}
-				require.Len(t, q.Schedule(headers, hashes, 1), 3)
+				require.Equal(t, 3, q.Schedule(headers, hashes, 1))
 				peer := dummyPeer("peer")
 				reserve := q.ReserveBodies
 				pool, tasks, pending := q.blockTaskPool, q.blockTaskQueue, q.blockPendPool
@@ -565,8 +703,6 @@ func TestQueue_Deliver(t *testing.T) {
 					default:
 						txHashes[tc.invalidIndex] = common.Hash{0xff}
 					}
-				} else if tc.stale {
-					want = errStaleDelivery
 				}
 				encoded := types.EncodeBlockReceiptLists(receiptLists)
 				var accepted int
@@ -574,16 +710,22 @@ func TestQueue_Deliver(t *testing.T) {
 				if receipts {
 					accepted, err = q.DeliverReceipts(peer.id, encoded[:tc.results], receiptHashes[:tc.results])
 				} else {
-					accepted, err = q.DeliverBodies(peer.id, txs[:tc.results], txHashes[:tc.results],
-						make([][]*types.Header, tc.results), uncleHashes[:tc.results],
-						make([][]*types.Withdrawal, tc.results), nil, sidecars[:tc.results])
+					bodies := make([]eth.BlockBody, tc.results)
+					for i := range bodies {
+						bodies[i] = newTestBody(t, txs[i], []*types.Withdrawal{}, sidecars[i])
+					}
+					withdrawalRoots := make([]common.Hash, tc.results)
+					for i := range withdrawalRoots {
+						withdrawalRoots[i] = types.EmptyWithdrawalsHash
+					}
+					accepted, err = q.DeliverBodies(peer.id, eth.BlockBodyHashes{
+						TransactionRoots: txHashes[:tc.results],
+						UncleHashes:      uncleHashes[:tc.results],
+						WithdrawalRoots:  withdrawalRoots,
+					}, bodies)
 				}
 				require.ErrorIs(t, err, want)
-				expected := valid
-				if tc.stale {
-					expected--
-				}
-				require.Equal(t, expected, accepted)
+				require.Equal(t, valid, accepted)
 				require.Len(t, pool, 3-valid)
 				require.Equal(t, 3-valid, tasks.Size())
 				require.NotContains(t, pending, peer.id)
@@ -597,7 +739,8 @@ func TestQueue_Deliver(t *testing.T) {
 					if receipts {
 						require.Equal(t, encoded[i], res.Receipts)
 					} else {
-						require.Equal(t, types.Transactions(txs[i]), res.Transactions)
+						require.Len(t, res.Transactions, 1)
+						require.Equal(t, txs[i][0].Hash(), res.Transactions[0].Hash())
 					}
 				}
 				// Failed and missing items remain available for a different peer.

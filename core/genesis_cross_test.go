@@ -96,12 +96,12 @@ func TestMakeGenesis(t *testing.T) {
 			{
 				"partial",
 				&params.BlobScheduleConfig{Cancun: custom, BPO1: custom},
-				&params.BlobScheduleConfig{Cancun: custom, Prague: params.DefaultPragueBlobConfig, Osaka: params.DefaultOsakaBlobConfig, BPO1: custom},
+				&params.BlobScheduleConfig{Cancun: custom, Prague: params.DefaultPragueBlobConfig, BPO1: custom},
 			},
 			{
 				"custom",
-				&params.BlobScheduleConfig{Cancun: custom, Prague: custom, Osaka: custom},
-				&params.BlobScheduleConfig{Cancun: custom, Prague: custom, Osaka: custom},
+				&params.BlobScheduleConfig{Cancun: custom, Prague: custom},
+				&params.BlobScheduleConfig{Cancun: custom, Prague: custom},
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -227,7 +227,7 @@ func TestMakeGenesis(t *testing.T) {
 
 		// The genesis must commit like a node would on geth init.
 		db := rawdb.NewMemoryDatabase()
-		_, err := genesis.Commit(db, triedb.NewDatabase(db, nil))
+		_, err := genesis.Commit(db, triedb.NewDatabase(db, nil), nil)
 		require.NoError(t, err)
 
 		backend := simulated.NewBackend(genesis.Alloc)
