@@ -44,6 +44,8 @@ type Options struct {
 
 	BlobBaseFee *big.Int // BlobBaseFee optionally overrides the blob base fee in the execution context.
 
+	BlockContext *vm.BlockContext // ##CROSS: istanbul digest
+
 	ErrorRatio float64 // Allowed overestimation ratio for faster estimation termination
 }
 
@@ -235,6 +237,11 @@ func run(ctx context.Context, call *core.Message, opts *Options) (*core.Executio
 		evmContext = core.NewEVMBlockContext(opts.Header, opts.Chain, nil)
 		dirtyState = opts.State.Copy()
 	)
+	// ##CROSS: istanbul digest
+	if opts.BlockContext != nil {
+		evmContext = *opts.BlockContext
+	}
+	// ##
 	if opts.BlobBaseFee != nil {
 		evmContext.BlobBaseFee = new(big.Int).Set(opts.BlobBaseFee)
 	}

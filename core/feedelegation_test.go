@@ -54,6 +54,7 @@ func feeDelegationIstanbulConfig(beneficiary common.Address) *params.ChainConfig
 	// timestamp forks enabled at 0). Adventure sits after Shanghai in the fork order,
 	// so it cannot be enabled on a config that lacks the earlier timestamp forks.
 	cfg := *params.AllDevChainProtocolChanges
+	cfg.BogotaTime = nil // Istanbul chains reject Bogota
 	adventure := uint64(0)
 	cfg.AdventureTime = &adventure
 	b := beneficiary

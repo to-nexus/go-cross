@@ -1000,6 +1000,10 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 	if c.Istanbul != nil && c.AmsterdamTime != nil {
 		return errors.New("unsupported fork: amsterdam is not supported on istanbul chains")
 	}
+	// Bogota inherits the Amsterdam rules.
+	if c.Istanbul != nil && c.BogotaTime != nil {
+		return errors.New("unsupported fork: bogota is not supported on istanbul chains")
+	}
 	// ##
 
 	// Check that all forks with blobs explicitly define the blob schedule configuration.

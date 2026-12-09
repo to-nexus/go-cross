@@ -265,7 +265,8 @@ func newHandler(config *handlerConfig) (*handler, error) {
 	// ##
 
 	// Construct the downloader (long sync)
-	snapV2 := resolveSnapV2(config.SnapV2, config.Chain.Config(), config.Database)
+	// Only snap/1 is advertised.
+	snapV2 := resolveSnapV2(new(bool), config.Chain.Config(), config.Database) // ##CROSS: legacy sync
 	h.downloader = downloader.New(config.Database, config.Sync, h.chain, h.removePeer, h.enableSyncedFeatures, snapV2)
 	if h.downloader.ConfigSyncMode() == ethconfig.SnapSync {
 		log.Info("Selected snap sync state syncer", "version", h.downloader.SnapSyncVersion())

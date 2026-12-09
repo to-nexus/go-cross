@@ -43,6 +43,7 @@ import (
 	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/consensus/beacon"
 	"github.com/ethereum/go-ethereum/consensus/ethash"
+	"github.com/ethereum/go-ethereum/consensus/istanbul"
 	"github.com/ethereum/go-ethereum/consensus/misc/eip4844"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/filtermaps"
@@ -5197,6 +5198,25 @@ func TestBlockChainAPI_EstimateGas(t *testing.T) {
 		gas, err := api.EstimateGas(context.Background(), args, &latest, nil, &override.BlockOverrides{Time: &ts})
 		require.NoError(t, err)
 		require.Equal(t, hexutil.Uint64(params.TxGas), gas)
+	})
+
+	t.Run("keeps the prevRandao override on an istanbul header", func(t *testing.T) {
+		accounts := newAccounts(2)
+		genesis := &core.Genesis{
+			Config:     params.TestChainConfig,
+			Difficulty: istanbul.DefaultDifficulty, // the mix digest is hashed into the random value
+			Alloc:      types.GenesisAlloc{accounts[0].addr: {Balance: big.NewInt(params.Ether)}},
+		}
+		api := NewBlockChainAPI(newTestBackend(t, 0, genesis, ethash.NewFaker(), nil))
+		latest := rpc.BlockNumberOrHashWithNumber(rpc.LatestBlockNumber)
+		// PREVRANDAO PUSH1 42 EQ PUSH1 11 JUMPI PUSH1 0 DUP1 REVERT JUMPDEST STOP
+		code := hexutil.Bytes(common.FromHex("44602a14600b57600080fd5b00"))
+		state := &override.StateOverride{accounts[1].addr: override.OverrideAccount{Code: &code}}
+		random := common.BigToHash(big.NewInt(42))
+		args := TransactionArgs{From: &accounts[0].addr, To: &accounts[1].addr}
+
+		_, err := api.EstimateGas(context.Background(), args, &latest, state, &override.BlockOverrides{PrevRandao: &random})
+		require.NoError(t, err)
 	})
 }
 
