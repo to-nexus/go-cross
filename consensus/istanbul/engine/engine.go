@@ -1183,7 +1183,7 @@ func (e *Engine) FinalizeAndAssemble(chain consensus.ChainHeaderReader, header *
 		return nil, nil, errors.New("gas consumption of system txs exceed the gas limit")
 	}
 
-	header.Root = state.IntermediateRoot(chain.Config().IsEIP158(header.Number))
+	header.Root = state.IntermediateRoot(chain.Config().Rules(header.Number, false, header.Time))
 	header.UncleHash = nilUncleHash
 
 	// Assemble and return the final block for sealing
@@ -1418,7 +1418,7 @@ func (e *Engine) applyGeneratedSystemTransaction(
 ) (err error) {
 	msg.From = e.signer // generated system transaction should be signed by the engine's signer
 	nonce := state.GetNonce(msg.From)
-	tx := types.NewTransaction(nonce, *msg.To, msg.Value, msg.GasLimit, msg.GasPrice, msg.Data)
+	tx := types.NewTransaction(nonce, *msg.To, msg.Value.ToBig(), msg.GasLimit, msg.GasPrice.ToBig(), msg.Data)
 	tx, err = e.signTx(accounts.Account{Address: msg.From}, tx, chainContext.Config().ChainID)
 	if err != nil {
 		return err
@@ -1445,7 +1445,7 @@ func (e *Engine) applyReceivedSystemTransaction(
 ) error {
 	signer := types.LatestSignerForChainID(chainContext.Config().ChainID)
 	nonce := state.GetNonce(msg.From)
-	expectedTx := types.NewTransaction(nonce, *msg.To, msg.Value, msg.GasLimit, msg.GasPrice, msg.Data)
+	expectedTx := types.NewTransaction(nonce, *msg.To, msg.Value.ToBig(), msg.GasLimit, msg.GasPrice.ToBig(), msg.Data)
 	expectedHash := signer.Hash(expectedTx)
 	if systemTxs == nil || len(*systemTxs) == 0 || (*systemTxs)[0] == nil {
 		return fmt.Errorf("%w: supposed to get an actual transaction, but got none", errSystemTxMismatch)
@@ -1532,8 +1532,8 @@ func (e *Engine) ApplySystemTransaction(evm *vm.EVM, header *types.Header, tx *t
 		From:     from,
 		To:       tx.To(),
 		GasLimit: tx.Gas(),
-		GasPrice: tx.GasPrice(),
-		Value:    tx.Value(),
+		GasPrice: uint256.MustFromBig(tx.GasPrice()),
+		Value:    uint256.MustFromBig(tx.Value()),
 		Data:     tx.Data(),
 	}
 	// Used gas of the block is not tracked during replay.
@@ -1548,7 +1548,7 @@ func (e *Engine) ApplySystemTransaction(evm *vm.EVM, header *types.Header, tx *t
 // This is the single execution path shared by block finalization and historical replay/tracing.
 func executeSystemTransaction(evm *vm.EVM, msg *core.Message, tx *types.Transaction, header *types.Header, txIndex int, usedGas *uint64) (receipt *types.Receipt, err error) {
 	state := evm.StateDB
-	state.SetTxContext(tx.Hash(), txIndex)
+	state.SetTxContext(tx.Hash(), txIndex, uint32(txIndex+1))
 	evm.SetTxContext(core.NewEVMTxContext(msg))
 	state.AddAddressToAccessList(*msg.To)
 
@@ -1576,9 +1576,9 @@ func executeSystemTransaction(evm *vm.EVM, msg *core.Message, tx *types.Transact
 	// Update the state with pending changes.
 	var root []byte
 	if evm.ChainConfig().IsByzantium(header.Number) {
-		state.Finalise(true)
+		state.Finalise(evm.GetRules())
 	} else {
-		root = state.IntermediateRoot(evm.ChainConfig().IsEIP158(header.Number)).Bytes()
+		root = state.IntermediateRoot(evm.GetRules()).Bytes()
 	}
 	*usedGas += gasUsed
 
@@ -1604,12 +1604,13 @@ func applySystemMessage(msg *core.Message, evm *vm.EVM, state vm.StateDB, header
 		state.Prepare(rules, msg.From, evm.Context.Coinbase, msg.To, vm.ActivePrecompiles(rules), msg.AccessList)
 	}
 
+	gas := vm.NewGasBudget(msg.GasLimit, 0)
 	ret, returnGas, err := evm.Call(
 		msg.From,
 		*msg.To,
 		msg.Data,
-		msg.GasLimit,
-		uint256.MustFromBig(msg.Value),
+		gas,
+		msg.Value,
 	)
 	if err != nil {
 		log.Error("Apply message failed",
@@ -1622,7 +1623,7 @@ func applySystemMessage(msg *core.Message, evm *vm.EVM, state vm.StateDB, header
 		)
 	}
 
-	return msg.GasLimit - returnGas, err
+	return returnGas.Used(gas), err
 }
 
 // applyOptionalSystemTransaction applies a system tx which can be omitted if it would fail.
@@ -1667,8 +1668,8 @@ func newSystemMessage(from, toAddress common.Address, data []byte, value *big.In
 	return &core.Message{
 		From:     from,
 		GasLimit: math.MaxUint64 / 2,
-		GasPrice: big.NewInt(0),
-		Value:    value,
+		GasPrice: new(uint256.Int),
+		Value:    uint256.MustFromBig(value),
 		To:       &toAddress,
 		Data:     data,
 	}

@@ -28,16 +28,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func writeMultiBlockIndex(t *testing.T, db ethdb.Database, ident stateIdent, startID uint64) []*indexBlockDesc {
+func writeMultiBlockIndex(t *testing.T, db ethdb.Database, ident stateIdent, bitmapSize int, startID uint64) []*indexBlockDesc {
 	t.Helper()
 
 	if startID == 0 {
 		startID = 1
 	}
-	iw, _ := newIndexWriter(db, ident)
+	iw, _ := newIndexWriter(db, ident, 0, bitmapSize)
 
 	for i := 0; i < 10000; i++ {
-		if err := iw.append(startID + uint64(i)); err != nil {
+		if err := iw.append(startID+uint64(i), randomExt(bitmapSize, 5)); err != nil {
 			t.Fatalf("Failed to append element %d: %v", i, err)
 		}
 	}
@@ -48,7 +48,7 @@ func writeMultiBlockIndex(t *testing.T, db ethdb.Database, ident stateIdent, sta
 	}
 
 	blob := readStateIndex(ident, db)
-	descList, err := parseIndex(blob)
+	descList, err := parseIndex(blob, bitmapSize)
 	if err != nil {
 		t.Fatalf("Failed to parse index: %v", err)
 	}
@@ -60,7 +60,7 @@ func writeMultiBlockIndex(t *testing.T, db ethdb.Database, ident stateIdent, sta
 func TestPruneEntryBasic(t *testing.T) {
 	db := rawdb.NewMemoryDatabase()
 	ident := newAccountIdent(common.Hash{0xa})
-	descList := writeMultiBlockIndex(t, db, ident, 1)
+	descList := writeMultiBlockIndex(t, db, ident, 0, 1)
 
 	// Prune with a tail that is above the first block's max but below the second
 	firstBlockMax := descList[0].max
@@ -77,7 +77,7 @@ func TestPruneEntryBasic(t *testing.T) {
 	if len(blob) == 0 {
 		t.Fatal("Index metadata should not be empty after partial prune")
 	}
-	remaining, err := parseIndex(blob)
+	remaining, err := parseIndex(blob, 0)
 	if err != nil {
 		t.Fatalf("Failed to parse index after prune: %v", err)
 	}
@@ -104,15 +104,50 @@ func TestPruneEntryBasic(t *testing.T) {
 	}
 }
 
+// TestPruneEntryBasicTrienode is the same as TestPruneEntryBasic but for
+// trienode index entries with a non-zero bitmapSize.
+func TestPruneEntryBasicTrienode(t *testing.T) {
+	db := rawdb.NewMemoryDatabase()
+	addrHash := common.Hash{0xa}
+	path := string([]byte{0x0, 0x0, 0x0})
+	ident := newTrienodeIdent(addrHash, path)
+
+	descList := writeMultiBlockIndex(t, db, ident, ident.bloomSize(), 1)
+	firstBlockMax := descList[0].max
+
+	pruner := newIndexPruner(db, typeTrienodeHistory)
+	defer pruner.close()
+
+	if err := pruner.process(firstBlockMax + 1); err != nil {
+		t.Fatalf("Failed to process pruning: %v", err)
+	}
+
+	blob := readStateIndex(ident, db)
+	remaining, err := parseIndex(blob, ident.bloomSize())
+	if err != nil {
+		t.Fatalf("Failed to parse index after prune: %v", err)
+	}
+	if len(remaining) != len(descList)-1 {
+		t.Fatalf("Expected %d blocks remaining, got %d", len(descList)-1, len(remaining))
+	}
+	if remaining[0].id != descList[1].id {
+		t.Fatalf("Expected first remaining block id %d, got %d", descList[1].id, remaining[0].id)
+	}
+	blockData := readStateIndexBlock(ident, db, descList[0].id)
+	if len(blockData) != 0 {
+		t.Fatal("Pruned block data should have been deleted")
+	}
+}
+
 // TestPruneEntryComplete verifies that when all blocks are pruned, the metadata
 // entry is also deleted.
 func TestPruneEntryComplete(t *testing.T) {
 	db := rawdb.NewMemoryDatabase()
 	ident := newAccountIdent(common.Hash{0xb})
-	iw, _ := newIndexWriter(db, ident)
+	iw, _ := newIndexWriter(db, ident, 0, 0)
 
 	for i := 1; i <= 10; i++ {
-		if err := iw.append(uint64(i)); err != nil {
+		if err := iw.append(uint64(i), nil); err != nil {
 			t.Fatalf("Failed to append: %v", err)
 		}
 	}
@@ -142,10 +177,10 @@ func TestPruneEntryComplete(t *testing.T) {
 func TestPruneNoop(t *testing.T) {
 	db := rawdb.NewMemoryDatabase()
 	ident := newAccountIdent(common.Hash{0xc})
-	iw, _ := newIndexWriter(db, ident)
+	iw, _ := newIndexWriter(db, ident, 0, 0)
 
 	for i := 100; i <= 200; i++ {
-		if err := iw.append(uint64(i)); err != nil {
+		if err := iw.append(uint64(i), nil); err != nil {
 			t.Fatalf("Failed to append: %v", err)
 		}
 	}
@@ -177,7 +212,7 @@ func TestPruneNoop(t *testing.T) {
 func TestPrunePreservesReadability(t *testing.T) {
 	db := rawdb.NewMemoryDatabase()
 	ident := newAccountIdent(common.Hash{0xe})
-	descList := writeMultiBlockIndex(t, db, ident, 1)
+	descList := writeMultiBlockIndex(t, db, ident, 0, 1)
 	firstBlockMax := descList[0].max
 
 	pruner := newIndexPruner(db, typeStateHistory)
@@ -188,7 +223,7 @@ func TestPrunePreservesReadability(t *testing.T) {
 	}
 
 	// Read the remaining index and verify lookups still work
-	ir, err := newIndexReader(db, ident)
+	ir, err := newIndexReader(db, ident, 0)
 	if err != nil {
 		t.Fatalf("Failed to create reader: %v", err)
 	}
@@ -226,7 +261,7 @@ func TestPrunePauseResume(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		hash := common.Hash{byte(i)}
 		ident := newAccountIdent(hash)
-		descList := writeMultiBlockIndex(t, db, ident, 1)
+		descList := writeMultiBlockIndex(t, db, ident, 0, 1)
 		if i == 0 {
 			firstBlockMax = descList[0].max
 		}
@@ -234,7 +269,7 @@ func TestPrunePauseResume(t *testing.T) {
 	// Target account at the end of the key space — the pruner should not
 	// have visited it yet when the pause is acknowledged.
 	targetIdent := newAccountIdent(common.Hash{0xff})
-	targetDescList := writeMultiBlockIndex(t, db, targetIdent, 1)
+	targetDescList := writeMultiBlockIndex(t, db, targetIdent, 0, 1)
 
 	tail := firstBlockMax + 1
 
@@ -269,11 +304,11 @@ func TestPrunePauseResume(t *testing.T) {
 	// simulating what indexSingle would do during the pause window.
 	lastMax := targetDescList[len(targetDescList)-1].max
 	newID := lastMax + 10000
-	iw, err := newIndexWriter(db, targetIdent)
+	iw, err := newIndexWriter(db, targetIdent, lastMax, 0)
 	if err != nil {
 		t.Fatalf("Failed to create index writer: %v", err)
 	}
-	if err := iw.append(newID); err != nil {
+	if err := iw.append(newID, nil); err != nil {
 		t.Fatalf("Failed to append: %v", err)
 	}
 	batch := db.NewBatch()
@@ -293,7 +328,7 @@ func TestPrunePauseResume(t *testing.T) {
 	// Verify: the entry written during the pause must still be accessible.
 	// If the pruner used a stale iterator snapshot, it would overwrite the
 	// target's metadata and lose the new entry.
-	ir, err := newIndexReader(db, targetIdent)
+	ir, err := newIndexReader(db, targetIdent, 0)
 	if err != nil {
 		t.Fatalf("Failed to create index reader: %v", err)
 	}
@@ -311,7 +346,7 @@ func TestPrunePauseResume(t *testing.T) {
 	if len(earlyBlob) == 0 {
 		t.Fatal("Early account index should not be completely empty")
 	}
-	earlyRemaining, err := parseIndex(earlyBlob)
+	earlyRemaining, err := parseIndex(earlyBlob, 0)
 	if err != nil {
 		t.Fatalf("Failed to parse early account index: %v", err)
 	}

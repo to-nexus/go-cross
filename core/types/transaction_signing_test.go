@@ -46,7 +46,7 @@ func TestFeeDelegationSigning(t *testing.T) {
 		feeDelegationTx     *Transaction
 	)
 
-	// generate key pairs
+	// Generate key pairs
 	var err error
 	senderKey, err = crypto.GenerateKey()
 	if err != nil {
@@ -62,7 +62,7 @@ func TestFeeDelegationSigning(t *testing.T) {
 	feePayer = crypto.PubkeyToAddress(feePayerKey.PublicKey)
 	t.Log("FeePayer Address:", feePayer)
 
-	// initialize signers (e.g., chain ID 18)
+	// Initialize signers (e.g., chain ID 18)
 	modernSigner = LatestSignerForChainID(big.NewInt(18))
 	feeDelegationSigner = NewFeeDelegationSigner(big.NewInt(18))
 

@@ -52,9 +52,7 @@ var (
 // key-value database to flat files for saving space on live database.
 type chainFreezer struct {
 	ancients ethdb.AncientStore // Ancient store for storing cold chain segment
-
-	// Optional Era database used as a backup for the pruned chain.
-	eradb *eradb.Store
+	eradb    *eradb.Store       // Optional Era database used as a backup for the pruned chain
 
 	quit    chan struct{}
 	wg      sync.WaitGroup
@@ -93,6 +91,7 @@ func newChainFreezer(datadir string, eraDir string, namespace string, readonly b
 	}
 	edb, err := eradb.New(resolveChainEraDir(datadir, eraDir))
 	if err != nil {
+		freezer.Close()
 		return nil, err
 	}
 	cf := chainFreezer{
@@ -101,7 +100,6 @@ func newChainFreezer(datadir string, eraDir string, namespace string, readonly b
 		quit:     make(chan struct{}),
 		trigger:  make(chan chan struct{}),
 	}
-
 	// After enabling pruneAncient, the ancient data is not retained. In some specific scenarios where it is
 	// necessary to roll back to blocks prior to the finalized block, it is mandatory to keep the most recent 300,000 blocks in the database to ensure proper functionality and rollback capability.
 	cf.threshold.Store(params.FullImmutabilityThreshold)
@@ -213,7 +211,7 @@ func (f *chainFreezer) freeze(db ethdb.KeyValueStore) {
 		if last-first+1 > freezerBatchLimit {
 			last = freezerBatchLimit + first - 1
 		}
-		ancients, err := f.freezeRangeWithBlobs(nfdb, first, last) // ##CROSS: blob sidecars
+		ancients, err := f.freezeRange(nfdb, first, last)
 		if err != nil {
 			log.Error("Error in block freeze operation", "err", err)
 			backoff = true
@@ -338,7 +336,7 @@ func (f *chainFreezer) tryPruneBlobAncientTable(env *ethdb.FreezerEnv, num uint6
 	}
 
 	start := time.Now()
-	if _, err := f.TruncateTableTail(ChainFreezerBlobSidecarTable, expectTail); err != nil {
+	if _, err := f.TruncateTail(ChainFreezerBlobSidecarGroup, expectTail); err != nil {
 		log.Error("Cannot prune blob ancient", "block", num, "expectTail", expectTail, "err", err)
 		return
 	}
@@ -352,68 +350,12 @@ func getBlobExtraReserveFromEnv(env *ethdb.FreezerEnv) uint64 {
 	return env.BlobExtraReserve
 }
 
-func (f *chainFreezer) freezeRangeWithBlobs(nfdb *nofreezedb, number, limit uint64) (hashes []common.Hash, err error) {
-	defer func() {
-		log.Debug("freezeRangeWithBlobs", "from", number, "to", limit, "err", err)
-	}()
-	lastHash := ReadCanonicalHash(nfdb, limit)
-	if lastHash == (common.Hash{}) {
-		return nil, fmt.Errorf("canonical hash missing, can't freeze block %d", limit)
-	}
-	last, _ := ReadHeaderAndRaw(nfdb, lastHash, limit)
-	if last == nil {
-		return nil, fmt.Errorf("block header missing, can't freeze block %d", limit)
-	}
-	env, _ := f.freezeEnv.Load().(*ethdb.FreezerEnv)
-	if !isCancun(env, last.Number, last.Time) {
-		return f.freezeRange(nfdb, number, limit)
-	}
-
-	var (
-		cancunNumber uint64
-		preHashes    []common.Hash
-	)
-	for i := number; i <= limit; i++ {
-		hash := ReadCanonicalHash(nfdb, i)
-		if hash == (common.Hash{}) {
-			return nil, fmt.Errorf("canonical hash missing, can't freeze block %d", i)
-		}
-		h, header := ReadHeaderAndRaw(nfdb, hash, i)
-		if len(header) == 0 {
-			return nil, fmt.Errorf("block header missing, can't freeze block %d", i)
-		}
-		if isCancun(env, h.Number, h.Time) {
-			cancunNumber = i
-			break
-		}
-	}
-
-	// freeze pre cancun
-	if number < cancunNumber {
-		preHashes, err = f.freezeRange(nfdb, number, cancunNumber-1)
-		if err != nil {
-			return preHashes, err
-		}
-	}
-
-	if err = ResetEmptyBlobAncientTable(f, cancunNumber); err != nil {
-		return preHashes, err
-	}
-	// freeze post cancun
-	postHashes, err := f.freezeRange(nfdb, cancunNumber, limit)
-	hashes = append(preHashes, postHashes...)
-	return hashes, err
-}
-
 // ##
 
 // freezeRange moves a batch of chain segments from the fast database to the freezer.
 // The parameters (number, limit) specify the relevant block range, both of which
 // are included.
 func (f *chainFreezer) freezeRange(nfdb *nofreezedb, number, limit uint64) (hashes []common.Hash, err error) {
-	if number > limit {
-		return nil, nil
-	}
 	hashes = make([]common.Hash, 0, limit-number+1)
 
 	env, _ := f.freezeEnv.Load().(*ethdb.FreezerEnv) // ##CROSS: additional database tables
@@ -422,7 +364,10 @@ func (f *chainFreezer) freezeRange(nfdb *nofreezedb, number, limit uint64) (hash
 			// Retrieve all the components of the canonical block.
 			hash := ReadCanonicalHash(nfdb, number)
 			if hash == (common.Hash{}) {
-				return fmt.Errorf("canonical hash missing, can't freeze block %d", number)
+				// A missing canonical mapping at the freeze frontier is almost
+				// always an orphaned block left by an unclean stop (header/body
+				// present by hash, but no number->hash mapping).
+				return fmt.Errorf("canonical hash missing, can't freeze block %d (block data present at height: %v)", number, ReadAllHashes(nfdb, number))
 			}
 			h, header := ReadHeaderAndRaw(nfdb, hash, number)
 			if len(header) == 0 {
@@ -436,6 +381,16 @@ func (f *chainFreezer) freezeRange(nfdb *nofreezedb, number, limit uint64) (hash
 			if len(receipts) == 0 {
 				return fmt.Errorf("block receipts missing, can't freeze block %d", number)
 			}
+			// An empty block access list is allowed and may occur in multiple
+			// scenarios, such as:
+			//   - pre-Amsterdam blocks
+			//   - post-Amsterdam blocks with the BAL absent (e.g. pruned by network)
+			//   - post-Amsterdam blocks with an explicitly empty BAL
+			//
+			// In these cases, a nil entry will be stored in the BAL table as the
+			// absence placeholder.
+			bals := ReadAccessListRLP(nfdb, hash, number)
+
 			// ##CROSS: legacy sync
 			td := ReadTdRLP(nfdb, hash, number)
 			if len(td) == 0 {
@@ -443,7 +398,7 @@ func (f *chainFreezer) freezeRange(nfdb *nofreezedb, number, limit uint64) (hash
 			}
 
 			// ##CROSS: blob sidecars
-			// blobs is nil before cancun fork
+			// blobs is nil before cancun fork, a nil entry is stored as the absence placeholder.
 			var sidecars rlp.RawValue
 			if isCancun(env, h.Number, h.Time) {
 				sidecars = ReadBlobSidecarsRLP(nfdb, hash, number)
@@ -466,15 +421,16 @@ func (f *chainFreezer) freezeRange(nfdb *nofreezedb, number, limit uint64) (hash
 			if err := op.AppendRaw(ChainFreezerReceiptTable, number, receipts); err != nil {
 				return fmt.Errorf("can't write receipts to Freezer: %v", err)
 			}
+			if err := op.AppendRaw(ChainFreezerBALTable, number, bals); err != nil {
+				return fmt.Errorf("can't write bals to Freezer: %v", err)
+			}
 			// ##CROSS: legacy sync
 			if err := op.AppendRaw(ChainFreezerDifficultyTable, number, td); err != nil {
 				return fmt.Errorf("can't write td to Freezer: %v", err)
 			}
 			// ##CROSS: blob sidecars
-			if isCancun(env, h.Number, h.Time) {
-				if err := op.AppendRaw(ChainFreezerBlobSidecarTable, number, sidecars); err != nil {
-					return fmt.Errorf("can't write blobs to Freezer: %v", err)
-				}
+			if err := op.AppendRaw(ChainFreezerBlobSidecarTable, number, sidecars); err != nil {
+				return fmt.Errorf("can't write blobs to Freezer: %v", err)
 			}
 			// ##
 
@@ -489,10 +445,14 @@ func (f *chainFreezer) freezeRange(nfdb *nofreezedb, number, limit uint64) (hash
 func (f *chainFreezer) Ancient(kind string, number uint64) ([]byte, error) {
 	// Lookup the entry in the underlying ancient store, assuming that
 	// headers and hashes are always available.
-	if !chainFreezerTableConfigs[kind].prunable {
+	if kind == ChainFreezerHeaderTable || kind == ChainFreezerHashTable || kind == ChainFreezerDifficultyTable { // ##CROSS: legacy sync
 		return f.ancients.Ancient(kind, number)
 	}
-	tail, err := f.ancients.Tail()
+	group, err := tableTailGroup(kind)
+	if err != nil {
+		return nil, err
+	}
+	tail, err := f.ancients.Tail(group)
 	if err != nil {
 		return nil, err
 	}
@@ -509,8 +469,18 @@ func (f *chainFreezer) Ancient(kind string, number uint64) ([]byte, error) {
 		return f.eradb.GetRawBody(number)
 	case ChainFreezerReceiptTable:
 		return f.eradb.GetRawReceipts(number)
+	case ChainFreezerBALTable, ChainFreezerBlobSidecarTable: // ##CROSS: blob sidecars
+		return nil, errOutOfBounds
 	}
 	return nil, errUnknownTable
+}
+
+// tableTailGroup returns the tail group identifier for a chain freezer table.
+func tableTailGroup(kind string) (string, error) {
+	if cfg, ok := chainFreezerTableConfigs[kind]; ok {
+		return cfg.tailGroup, nil
+	}
+	return "", errUnknownTable
 }
 
 // ReadAncients executes an operation while preventing mutations to the freezer,
@@ -529,8 +499,8 @@ func (f *chainFreezer) Ancients() (uint64, error) {
 	return f.ancients.Ancients()
 }
 
-func (f *chainFreezer) Tail() (uint64, error) {
-	return f.ancients.Tail()
+func (f *chainFreezer) Tail(group string) (uint64, error) {
+	return f.ancients.Tail(group)
 }
 
 func (f *chainFreezer) AncientSize(kind string) (uint64, error) {
@@ -553,16 +523,8 @@ func (f *chainFreezer) TruncateHead(items uint64) (uint64, error) {
 	return f.ancients.TruncateHead(items)
 }
 
-func (f *chainFreezer) TruncateTail(items uint64) (uint64, error) {
-	return f.ancients.TruncateTail(items)
-}
-
-func (f *chainFreezer) TruncateTableTail(kind string, tail uint64) (uint64, error) {
-	return f.ancients.TruncateTableTail(kind, tail)
-}
-
-func (f *chainFreezer) ResetTable(kind string, startAt uint64, onlyEmpty bool) error {
-	return f.ancients.ResetTable(kind, startAt, onlyEmpty)
+func (f *chainFreezer) TruncateTail(group string, items uint64) (uint64, error) {
+	return f.ancients.TruncateTail(group, items)
 }
 
 func (f *chainFreezer) SyncAncient() error {
@@ -589,11 +551,6 @@ func isCancun(env *ethdb.FreezerEnv, num *big.Int, time uint64) bool {
 	}
 
 	return env.ChainCfg.IsCancun(num, time)
-}
-
-// ##CROSS: blob sidecars
-func ResetEmptyBlobAncientTable(db ethdb.AncientWriter, next uint64) error {
-	return db.ResetTable(ChainFreezerBlobSidecarTable, next, true)
 }
 
 // ##

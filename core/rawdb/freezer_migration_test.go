@@ -33,10 +33,10 @@ func TestFreezer_MigrateDifficultyTable(t *testing.T) {
 
 	t.Run("migrates", func(t *testing.T) {
 		legacyTables := map[string]freezerTableConfig{
-			ChainFreezerHeaderTable:  {noSnappy: false, prunable: false},
-			ChainFreezerHashTable:    {noSnappy: true, prunable: false},
-			ChainFreezerBodiesTable:  {noSnappy: false, prunable: true},
-			ChainFreezerReceiptTable: {noSnappy: false, prunable: true},
+			ChainFreezerHeaderTable:  {noSnappy: false},
+			ChainFreezerHashTable:    {noSnappy: true},
+			ChainFreezerBodiesTable:  {noSnappy: false, tailGroup: ChainFreezerBlockDataGroup},
+			ChainFreezerReceiptTable: {noSnappy: false, tailGroup: ChainFreezerBlockDataGroup},
 		}
 
 		f, dir := newFreezerForTesting(t, legacyTables)
@@ -47,7 +47,7 @@ func TestFreezer_MigrateDifficultyTable(t *testing.T) {
 		f = newFreezerForTestingWithDir(t, chainFreezerTableConfigs, dir)
 		defer f.Close()
 
-		require.Equal(t, uint64(len(headers)), f.frozen.Load())
+		require.Equal(t, uint64(len(headers)), f.head.Load())
 		require.Equal(t, uint64(len(headers)), f.tables[ChainFreezerDifficultyTable].items.Load())
 		require.Equal(t, uint64(0), f.tables[ChainFreezerDifficultyTable].itemHidden.Load())
 		checkAncientDifficulty(t, f, 0, 1)
@@ -57,29 +57,131 @@ func TestFreezer_MigrateDifficultyTable(t *testing.T) {
 
 	t.Run("regenerates pruned table", func(t *testing.T) {
 		legacyTables := map[string]freezerTableConfig{
-			ChainFreezerHeaderTable:      {noSnappy: false, prunable: false},
-			ChainFreezerHashTable:        {noSnappy: true, prunable: false},
-			ChainFreezerBodiesTable:      {noSnappy: false, prunable: true},
-			ChainFreezerReceiptTable:     {noSnappy: false, prunable: true},
-			ChainFreezerDifficultyTable:  {noSnappy: true, prunable: true},
-			ChainFreezerBlobSidecarTable: {noSnappy: false, prunable: true},
+			ChainFreezerHeaderTable:      {noSnappy: false},
+			ChainFreezerHashTable:        {noSnappy: true},
+			ChainFreezerBodiesTable:      {noSnappy: false, tailGroup: ChainFreezerBlockDataGroup},
+			ChainFreezerReceiptTable:     {noSnappy: false, tailGroup: ChainFreezerBlockDataGroup},
+			ChainFreezerDifficultyTable:  {noSnappy: true, tailGroup: ChainFreezerBlockDataGroup},
+			ChainFreezerBlobSidecarTable: {noSnappy: false, tailGroup: ChainFreezerBlockDataGroup},
 		}
 
 		f, dir := newFreezerForTesting(t, legacyTables)
 
 		require.NoError(t, writeTestAncientChain(f, headers, true))
-		_, err := f.TruncateTail(2)
+		_, err := f.TruncateTail(ChainFreezerBlockDataGroup, 2)
 		require.NoError(t, err)
 		require.NoError(t, f.Close())
 
 		f = newFreezerForTestingWithDir(t, chainFreezerTableConfigs, dir)
 		defer f.Close()
 
-		require.Equal(t, uint64(len(headers)), f.frozen.Load())
+		require.Equal(t, uint64(len(headers)), f.head.Load())
 		require.Equal(t, uint64(len(headers)), f.tables[ChainFreezerDifficultyTable].items.Load())
 		require.Equal(t, uint64(0), f.tables[ChainFreezerDifficultyTable].itemHidden.Load())
 		checkAncientDifficulty(t, f, 0, 1)
 		checkAncientDifficulty(t, f, 4, 15)
+	})
+}
+
+// ##CROSS: additional database tables
+// TestFreezer_OpenLegacyFreezer opens a chain freezer written without the go-cross tables (diffs, blobs)
+// and without the upstream bals table, like a node before v1.4.x, and checks that the new tables join it.
+func TestFreezer_OpenLegacyFreezer(t *testing.T) {
+	var (
+		headers      = makeHeaders(6)
+		head         = uint64(len(headers))
+		legacyTables = map[string]freezerTableConfig{
+			ChainFreezerHeaderTable:  {noSnappy: false},
+			ChainFreezerHashTable:    {noSnappy: true},
+			ChainFreezerBodiesTable:  {noSnappy: false, tailGroup: ChainFreezerBlockDataGroup},
+			ChainFreezerReceiptTable: {noSnappy: false, tailGroup: ChainFreezerBlockDataGroup},
+		}
+	)
+	f, dir := newFreezerForTesting(t, legacyTables)
+	require.NoError(t, writeTestAncientChain(f, headers, false))
+	// Prune the old block data, like history pruning does.
+	_, err := f.TruncateTail(ChainFreezerBlockDataGroup, 2)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	t.Run("readonly open needs a writable open first", func(t *testing.T) {
+		_, err := NewFreezer(dir, "", true, 2049, chainFreezerTableConfigs)
+		require.Error(t, err)
+	})
+
+	f = newFreezerForTestingWithDir(t, chainFreezerTableConfigs, dir)
+	t.Run("keeps the existing data", func(t *testing.T) {
+		require.Equal(t, head, f.head.Load())
+		for i, header := range headers {
+			enc, err := rlp.EncodeToBytes(header)
+			require.NoError(t, err)
+			data, err := f.Ancient(ChainFreezerHeaderTable, uint64(i))
+			require.NoError(t, err)
+			require.Equal(t, enc, data)
+			data, err = f.Ancient(ChainFreezerHashTable, uint64(i))
+			require.NoError(t, err)
+			require.Equal(t, header.Hash().Bytes(), data)
+		}
+		tail, err := f.Tail(ChainFreezerBlockDataGroup)
+		require.NoError(t, err)
+		require.Equal(t, uint64(2), tail)
+		_, err = f.Ancient(ChainFreezerBodiesTable, 1)
+		require.Error(t, err)
+		_, err = f.Ancient(ChainFreezerBodiesTable, 2)
+		require.NoError(t, err)
+	})
+	t.Run("backfills the difficulty table from the headers", func(t *testing.T) {
+		require.Equal(t, head, f.tables[ChainFreezerDifficultyTable].items.Load())
+		require.Equal(t, uint64(0), f.tables[ChainFreezerDifficultyTable].itemHidden.Load())
+		checkAncientDifficulty(t, f, 0, 1)
+		checkAncientDifficulty(t, f, head-1, 21)
+	})
+	t.Run("aligns the blob and bal tables to the head", func(t *testing.T) {
+		for _, group := range []string{ChainFreezerBlobSidecarGroup, ChainFreezerBALGroup} {
+			tail, err := f.Tail(group)
+			require.NoError(t, err)
+			require.Equal(t, head, tail, group)
+		}
+		for _, kind := range []string{ChainFreezerBlobSidecarTable, ChainFreezerBALTable} {
+			require.Equal(t, head, f.tables[kind].items.Load(), kind)
+			_, err := f.Ancient(kind, head-1)
+			require.Error(t, err, kind)
+		}
+	})
+	t.Run("appends the next block to every table", func(t *testing.T) {
+		_, err := f.ModifyAncients(func(op ethdb.AncientWriteOp) error {
+			for _, kind := range []string{ChainFreezerHashTable, ChainFreezerHeaderTable, ChainFreezerBodiesTable, ChainFreezerReceiptTable} {
+				if err := op.AppendRaw(kind, head, rlp.EmptyList); err != nil {
+					return err
+				}
+			}
+			if err := op.Append(ChainFreezerDifficultyTable, head, big.NewInt(28)); err != nil {
+				return err
+			}
+			if err := op.AppendRaw(ChainFreezerBlobSidecarTable, head, nil); err != nil {
+				return err
+			}
+			return op.AppendRaw(ChainFreezerBALTable, head, nil)
+		})
+		require.NoError(t, err)
+		require.Equal(t, head+1, f.head.Load())
+		data, err := f.Ancient(ChainFreezerBlobSidecarTable, head)
+		require.NoError(t, err)
+		require.Empty(t, data)
+		checkAncientDifficulty(t, f, head, 28)
+	})
+	require.NoError(t, f.Close())
+
+	t.Run("reopens readonly", func(t *testing.T) {
+		f, err := NewFreezer(dir, "", true, 2049, chainFreezerTableConfigs)
+		require.NoError(t, err)
+		defer f.Close()
+		frozen, err := f.Ancients()
+		require.NoError(t, err)
+		require.Equal(t, head+1, frozen)
+		tail, err := f.Tail(ChainFreezerBlobSidecarGroup)
+		require.NoError(t, err)
+		require.Equal(t, head, tail)
 	})
 }
 
@@ -114,6 +216,9 @@ func writeTestAncientChain(f *Freezer, headers []*types.Header, withDifficulty b
 			}
 			if withDifficulty {
 				if err := op.Append(ChainFreezerDifficultyTable, num, new(big.Int).Set(td)); err != nil {
+					return err
+				}
+				if err := op.AppendRaw(ChainFreezerBlobSidecarTable, num, nil); err != nil {
 					return err
 				}
 			}

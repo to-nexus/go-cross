@@ -7,6 +7,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto/kzg4844"
+	"github.com/ethereum/go-ethereum/eth/protocols/eth"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/trie"
 	"github.com/stretchr/testify/assert"
@@ -82,21 +83,25 @@ func TestQueue_DeliverBodies(t *testing.T) {
 				Difficulty: big.NewInt(1),
 				TxHash:     types.DeriveSha(tc.txs, trie.NewStackTrie(nil)),
 				UncleHash:  types.EmptyUncleHash,
+
+				WithdrawalsHash: &types.EmptyWithdrawalsHash,
 			}
 			blobGas := uint64(len(blobTx.BlobHashes())) * params.BlobTxBlobGasPerBlob
 			if len(tc.txs) == 1 {
 				blobGas = 0
 			}
 			header.BlobGasUsed = &blobGas
-			require.Len(t, q.Schedule([]*types.Header{header}, []common.Hash{header.Hash()}, 1), 1)
+			require.Equal(t, 1, q.Schedule([]*types.Header{header}, []common.Hash{header.Hash()}, 1))
 			peer := dummyPeer("peer")
 			req, _, _ := q.ReserveBodies(peer, 1)
 			require.NotNil(t, req)
 
 			sidecars := tc.sidecars(header)
-			accepted, err := q.DeliverBodies(peer.id, [][]*types.Transaction{tc.txs}, []common.Hash{header.TxHash},
-				make([][]*types.Header, 1), []common.Hash{types.EmptyUncleHash},
-				make([][]*types.Withdrawal, 1), nil, []types.BlobSidecars{sidecars})
+			accepted, err := q.DeliverBodies(peer.id, eth.BlockBodyHashes{
+				TransactionRoots: []common.Hash{header.TxHash},
+				UncleHashes:      []common.Hash{types.EmptyUncleHash},
+				WithdrawalRoots:  []common.Hash{types.EmptyWithdrawalsHash},
+			}, []eth.BlockBody{newTestBody(t, tc.txs, []*types.Withdrawal{}, sidecars)})
 			if !tc.valid {
 				require.ErrorIs(t, err, errInvalidBody)
 				assert.Zero(t, accepted)

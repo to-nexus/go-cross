@@ -96,6 +96,7 @@ func init() {
 		testChainBase.shorten(800 / 8),
 		testChainBase.shorten(3*fsHeaderSafetyNet + 256 + fsMinFullBlocks),
 		testChainBase.shorten(fsMinFullBlocks + 256 - 1),
+		testChainBase.shorten(fsMinFullBlocks / 2), // ##CROSS: legacy sync
 		testChainForkLightA.shorten(len(testChainBase.blocks) + 80),
 		testChainForkLightB.shorten(len(testChainBase.blocks) + 81),
 		testChainForkLightA.shorten(len(testChainBase.blocks) + MaxHeaderFetch),

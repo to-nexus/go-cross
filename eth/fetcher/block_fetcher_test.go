@@ -33,6 +33,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/eth/protocols/eth"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/trie"
 	"github.com/ethereum/go-ethereum/triedb"
 )
@@ -245,11 +246,19 @@ func (f *fetcherTester) makeBodyFetcher(peer string, blocks map[common.Hash]*typ
 			}
 		}
 		// Return on a new thread
-		bodies := make([]*eth.BlockBody, len(transactions))
+		bodies := make([]eth.BlockBody, len(transactions))
 		for i, txs := range transactions {
-			bodies[i] = &eth.BlockBody{
-				Transactions: txs,
-				Uncles:       uncles[i],
+			txList, err := rlp.EncodeToRawList(txs)
+			if err != nil {
+				panic(err)
+			}
+			uncleList, err := rlp.EncodeToRawList(uncles[i])
+			if err != nil {
+				panic(err)
+			}
+			bodies[i] = eth.BlockBody{
+				Transactions: txList,
+				Uncles:       uncleList,
 			}
 		}
 		req := &eth.Request{

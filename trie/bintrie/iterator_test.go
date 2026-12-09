@@ -1,4 +1,4 @@
-// Copyright 2025 The go-ethereum Authors
+// Copyright 2026 go-ethereum Authors
 // This file is part of the go-ethereum library.
 //
 // The go-ethereum library is free software: you can redistribute it and/or modify
@@ -21,81 +21,19 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/rawdb"
-	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/trie"
-	"github.com/ethereum/go-ethereum/triedb"
-	"github.com/ethereum/go-ethereum/triedb/hashdb"
-	"github.com/ethereum/go-ethereum/triedb/pathdb"
-	"github.com/holiman/uint256"
 )
 
-func newTestDatabase(diskdb ethdb.Database, scheme string) *triedb.Database {
-	config := &triedb.Config{Preimages: true}
-	if scheme == rawdb.HashScheme {
-		config.HashDB = &hashdb.Config{CleanCacheSize: 0}
-	} else {
-		config.PathDB = &pathdb.Config{TrieCleanSize: 0, StateCleanSize: 0}
-	}
-	return triedb.NewDatabase(diskdb, config)
-}
-
-func TestBinaryIterator(t *testing.T) {
-	trie, err := NewBinaryTrie(types.EmptyVerkleHash, newTestDatabase(rawdb.NewMemoryDatabase(), rawdb.PathScheme))
-	if err != nil {
-		t.Fatal(err)
-	}
-	account0 := &types.StateAccount{
-		Nonce:    1,
-		Balance:  uint256.NewInt(2),
-		Root:     types.EmptyRootHash,
-		CodeHash: nil,
-	}
-	// NOTE: the code size isn't written to the trie via TryUpdateAccount
-	// so it will be missing from the test nodes.
-	trie.UpdateAccount(common.Address{}, account0, 0)
-	account1 := &types.StateAccount{
-		Nonce:    1337,
-		Balance:  uint256.NewInt(2000),
-		Root:     types.EmptyRootHash,
-		CodeHash: nil,
-	}
-	// This address is meant to hash to a value that has the same first byte as 0xbf
-	var clash = common.HexToAddress("69fd8034cdb20934dedffa7dccb4fb3b8062a8be")
-	trie.UpdateAccount(clash, account1, 0)
-
-	// Manually go over every node to check that we get all
-	// the correct nodes.
-	it, err := trie.NodeIterator(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var leafcount int
-	for it.Next(true) {
-		t.Logf("Node: %x", it.Path())
-		if it.Leaf() {
-			leafcount++
-			t.Logf("\tLeaf: %x", it.LeafKey())
-		}
-	}
-	if leafcount != 2 {
-		t.Fatalf("invalid leaf count: %d != 6", leafcount)
-	}
-}
-
-// ##CROSS: fix upstream 305cd7b9
 // makeTrie creates a BinaryTrie populated with the given key-value pairs.
 func makeTrie(t *testing.T, entries [][2]common.Hash) *BinaryTrie {
 	t.Helper()
+	store := newNodeStore()
 	tr := &BinaryTrie{
-		root:   NewBinaryNode(),
+		store:  store,
 		tracer: trie.NewPrevalueTracer(),
 	}
 	for _, kv := range entries {
-		var err error
-		tr.root, err = tr.root.Insert(kv[0][:], kv[1][:], nil, 0)
-		if err != nil {
+		if err := store.Insert(kv[0][:], kv[1][:], nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -125,7 +63,7 @@ func countLeaves(t *testing.T, tr *BinaryTrie) int {
 // no nodes and reports no error.
 func TestIteratorEmptyTrie(t *testing.T) {
 	tr := &BinaryTrie{
-		root:   Empty{},
+		store:  newNodeStore(),
 		tracer: trie.NewPrevalueTracer(),
 	}
 	it, err := newBinaryNodeIterator(tr, nil)
@@ -206,8 +144,8 @@ func TestIteratorEmptyNodeBacktrack(t *testing.T) {
 		{common.HexToHash("8000000000000000000000000000000000000000000000000000000000000001"), oneKey},
 	})
 
-	if _, ok := tr.root.(*InternalNode); !ok {
-		t.Fatalf("expected InternalNode root, got %T", tr.root)
+	if tr.store.root.Kind() != kindInternal {
+		t.Fatalf("expected InternalNode root, got kind %d", tr.store.root.Kind())
 	}
 	if leaves := countLeaves(t, tr); leaves != 2 {
 		t.Fatalf("expected 2 leaves, got %d (Empty backtrack bug?)", leaves)
@@ -223,18 +161,31 @@ func TestIteratorHashedNodeNilData(t *testing.T) {
 		{common.HexToHash("8000000000000000000000000000000000000000000000000000000000000001"), oneKey},
 	})
 
-	root, ok := tr.root.(*InternalNode)
-	if !ok {
-		t.Fatalf("expected InternalNode root, got %T", tr.root)
+	root := tr.store.root
+	if root.Kind() != kindInternal {
+		t.Fatalf("expected InternalNode root, got kind %d", root.Kind())
 	}
+	rootNode := tr.store.getInternal(root.Index())
 
 	// Replace right child with a zero-hash HashedNode. nodeResolver
 	// short-circuits on common.Hash{} and returns (nil, nil), which
 	// triggers the nil-data guard in the iterator.
-	root.right = HashedNode(common.Hash{})
+	rootNode.right = tr.store.newHashedRef(common.Hash{})
 
 	// Should not panic; the zero-hash right child should be treated as Empty.
-	if leaves := countLeaves(t, tr); leaves != 1 {
+	// Since the hashed node can't be resolved (nil data -> empty deserialization),
+	// only the left leaf should be counted.
+	it, err := newBinaryNodeIterator(tr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaves := 0
+	for it.Next(true) {
+		if it.Leaf() {
+			leaves++
+		}
+	}
+	if leaves != 1 {
 		t.Fatalf("expected 1 leaf (zero-hash right node skipped), got %d", leaves)
 	}
 }
@@ -299,6 +250,7 @@ func TestIteratorNodeCount(t *testing.T) {
 	}
 }
 
+// ##CROSS: fix upstream
 // TestIteratorHashedNodeNilDataLeft checks that a persisted empty left child
 // does not end the walk before the right subtree.
 func TestIteratorHashedNodeNilDataLeft(t *testing.T) {
@@ -306,11 +258,11 @@ func TestIteratorHashedNodeNilDataLeft(t *testing.T) {
 		{common.HexToHash("8000000000000000000000000000000000000000000000000000000000000001"), oneKey},
 		{common.HexToHash("C000000000000000000000000000000000000000000000000000000000000001"), oneKey},
 	})
-	root, ok := tr.root.(*InternalNode)
-	if !ok {
-		t.Fatalf("expected InternalNode root, got %T", tr.root)
+	root := tr.store.root
+	if root.Kind() != kindInternal {
+		t.Fatalf("expected InternalNode root, got kind %d", root.Kind())
 	}
-	root.left = HashedNode(common.Hash{})
+	tr.store.getInternal(root.Index()).left = tr.store.newHashedRef(common.Hash{})
 
 	if leaves := countLeaves(t, tr); leaves != 2 {
 		t.Fatalf("expected 2 leaves after the zero-hash left node, got %d", leaves)
