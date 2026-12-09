@@ -243,6 +243,8 @@ func init() {
 		walletCommand,
 		// See blscmd.go:
 		blsCommand, // ##CROSS: bls seal
+		// See validatorcmd.go:
+		validatorCommand,
 		// See consolecmd.go:
 		consoleCommand,
 		attachCommand,

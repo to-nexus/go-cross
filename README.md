@@ -299,10 +299,10 @@ By default, keys are stored as encrypted keystore files under `<DATADIR>/bls-key
 | `geth bls update <pubkey>` | Reset the password |
 | `geth bls import <hex-file>` | Import a plaintext hex private key and store it encrypted |
 | `geth bls decrypt <pubkey>` | Decrypt a key (for backup) |
-| `geth bls generate-proof --chain-id <id> <operator-address> <pubkey>` | Produce the 96-byte PoP required by `applyValidator` |
+| `geth bls generate-proof [--json] [--chain-id <id-or-name>] <operator-address> <pubkey>` | Produce the 96-byte PoP required by `applyValidator` |
 
 Place command options before positional arguments, and use the same `--datadir` for creation, proof generation, and decryption.
-Use the numeric chain ID from [Networks](#networks); the proof is bound to the operator address, BLS public key, and chain ID.
+`bls pop` accepts a numeric chain ID or a network name (`cross`, `zonezero`, `crossdev3`, or `crossdev`). Omitting `--chain-id` selects ONE Mainnet (`cross`, chain ID `612055`).
 
 ```bash
 ./build/bin/geth bls new --datadir <YOUR_DATADIR>
@@ -330,15 +330,24 @@ Keep the plaintext runtime key out of source control and protect it alongside th
 Start and synchronize a node using the [full/RPC node command](#full--rpc-node), adding `--nodekey <PATH_TO_NODE_KEY>` and `--bls.key <PATH_TO_BLS_SECRET_KEY>` for the keys prepared above.
 If you use the node's persisted key instead of an explicit `--nodekey`, preserve that key for subsequent validator runs.
 
-Before registration:
+The following examples use the StakeHub ABI that requires a validator authorization.
+Use the same chain ID or network name as the BLS proof and the address that calls StakeHub as `OPERATOR_ADDRESS`.
 
-1. Query `istanbul_nodeAddress` and `istanbul_signerAddress` through the local [RPC interface](#rpc-and-contract-integration).
-2. Use these values as `validatorAddr` and `signerAddr`, and check that the BLS public key matches the one used for the Proof of Possession.
-3. From the operator wallet, call `StakeHub.stake` to meet `minValidatorStake`, then submit the registration call:
+On the machine holding the validator's existing node key, sign the authorization offline.
+
+```bash
+./build/bin/geth validator authorize --json --nodekey ./nodekey \
+  --chain-id cross "$OPERATOR_ADDRESS" > registration.json
+```
+
+Share this JSON with the operator and keep the node key private.
+For a new registration, check that `validator` matches `istanbul_nodeAddress` and the BLS public key matches `istanbul_signerAddress` through the local [RPC interface](#rpc-and-contract-integration).
+Credit the operator with at least `minValidatorStake` through `StakeHub.stake`, then submit:
 
 ```text
 StakeHub.applyValidator(
-    validatorAddr,   // consensus address derived from the node key
+    validatorAddr,   // validator from registration.json
+    authorization,   // authorization from registration.json
     signerAddr,      // 48-byte BLS public key
     signerProof,     // 96-byte PoP bound to the operator and chain ID
     id               // 3-9 alphanumeric characters, e.g. "myval01"
@@ -347,6 +356,15 @@ StakeHub.applyValidator(
 
 Use the deployed contract's [complete ABI](#standard-evm-calls) for these wallet transactions.
 Registration makes the validator eligible for the next council selection; selection still depends on its stake ranking and `maxCouncil`.
+
+To replace the consensus address, sign with the **new** node key for the same operator and target chain:
+
+```bash
+./build/bin/geth validator authorize --json --nodekey ./new-nodekey \
+  --chain-id cross "$OPERATOR_ADDRESS" > replacement.json
+```
+
+After the update cooldown, the operator calls `StakeHub.updateValidator(newValidatorAddr, authorization)` with `validator` and `authorization` from `replacement.json`.
 
 ### Start the Validator
 
@@ -532,8 +550,8 @@ earned(account)
 
 | Function | Description |
 |---|---|
-| `applyValidator(validatorAddr, signerAddr, signerProof, id) payable` | Register with the whitelist policy below, a 3-9-character alphanumeric `id`, BLS Proof of Possession, and operator stake ≥ `minValidatorStake` (initially **1,000,000 ONE**) |
-| `updateValidator(newValidatorAddr)` | Change the consensus node address. The old value cannot be reused; 1-day cooldown |
+| `applyValidator(validatorAddr, authorization, signerAddr, signerProof, id) payable` | Register with the validator's EIP-712 authorization, BLS Proof of Possession, a 3-9-character alphanumeric `id`, and operator stake ≥ `minValidatorStake` (initially **1,000,000 ONE**). The whitelist policy below applies. |
+| `updateValidator(newValidatorAddr, authorization)` | Change the consensus address with the new node key's authorization. The old address cannot be reused. The cooldown is 1 day. |
 | `updateSigner(signerAddr, signerProof)` | Rotate the BLS signer key; 1-day cooldown |
 | `revokeValidator()` | Voluntarily resign as validator. The id, validator address, and BLS key are permanently sealed and cannot be reused |
 | `unjail()` | Unjail oneself after the jail period |

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -14,9 +15,12 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/keystore"
 	"github.com/ethereum/go-ethereum/cmd/utils"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/console/prompt"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/crypto/bls"
 	"github.com/urfave/cli/v2"
+	"golang.org/x/term"
 )
 
 // ##CROSS: bls seal
@@ -166,9 +170,10 @@ Decrypts the keystore file for the given public key and prints the secret key.
 					utils.BLSKeyStoreDirFlag,
 					utils.PasswordFileFlag,
 					chainIDFlag,
+					&cli.BoolFlag{Name: "json", Usage: "Print the BLS proof of possession as JSON"},
 				},
 				Description: `
-    geth bls generate-proof --chain-id <chain-id-or-name> <operator address> <pubkey>
+    geth bls generate-proof [--json] [--chain-id <chain-id-or-name>] <operator address> <pubkey>
 	
 Generates a proof of possession for the given public key. The proof is used to prove the ownership of the BLS public key when registering a validator.
 `,
@@ -201,23 +206,23 @@ func getBLSParams(ctx *cli.Context) (string, int, int) {
 	return dir, scryptN, scryptP
 }
 
-func getChainID(ctx *cli.Context) uint64 {
+func getChainID(ctx *cli.Context) (uint64, error) {
 	chainID := ctx.String(chainIDFlag.Name)
-	if chainID == "" {
-		return 612055
-	}
 	switch chainID {
-	case "cross":
-		return 612055
+	case "", "cross":
+		return 612055, nil
 	case "zonezero":
-		return 612044
+		return 612044, nil
 	case "crossdev3":
-		return 612088
+		return 612088, nil
 	case "crossdev":
-		return 612066
+		return 612066, nil
 	}
-	id, _ := strconv.ParseUint(chainID, 0, 64)
-	return id
+	id, err := strconv.ParseUint(chainID, 0, 64)
+	if err != nil || id == 0 {
+		return 0, fmt.Errorf("invalid --chain-id %q: expected a network name or a positive uint64", chainID)
+	}
+	return id, nil
 }
 
 func blsList(ctx *cli.Context) error {
@@ -370,17 +375,37 @@ func blsDecrypt(ctx *cli.Context) error {
 	return nil
 }
 
+type blsProof struct {
+	ChainID   uint64         `json:"chainId"`
+	Operator  common.Address `json:"operator"`
+	PublicKey hexutil.Bytes  `json:"publicKey"`
+	Proof     hexutil.Bytes  `json:"proof"`
+}
+
+func promptBLSProofPassword(ctx *cli.Context, publicKey string) (string, error) {
+	if !ctx.Bool("json") {
+		return utils.GetPassPhrase(fmt.Sprintf("Please provide the password for BLS key %s", publicKey), false), nil
+	}
+	// Keep stdout available for the JSON object when prompting for a password.
+	w := ctx.App.ErrWriter
+	fmt.Fprintf(w, "Password for BLS key %s: ", publicKey)
+	defer fmt.Fprintln(w)
+	if fd := int(os.Stdin.Fd()); term.IsTerminal(fd) {
+		password, err := term.ReadPassword(fd)
+		return string(password), err
+	}
+	return prompt.Stdin.Prompt("")
+}
+
 func blsGenerateProof(ctx *cli.Context) error {
 	if ctx.Args().Len() != 2 {
 		utils.Fatalf("Operator address and BLS public key must be specified to generate proof")
 	}
 
-	chainID := getChainID(ctx)
-	if chainID == 0 {
-		utils.Fatalf("Chain ID is not set")
+	chainID, err := getChainID(ctx)
+	if err != nil {
+		return err
 	}
-	fmt.Println("Chain ID:", chainID)
-
 	dir, _, _ := getBLSParams(ctx)
 
 	operatorAddressHex := ctx.Args().Get(0)
@@ -395,7 +420,10 @@ func blsGenerateProof(ctx *cli.Context) error {
 
 	password, ok := readPasswordFromFile(ctx.Path(utils.PasswordFileFlag.Name))
 	if !ok {
-		password = utils.GetPassPhrase(fmt.Sprintf("Please provide the password for BLS key %s", pubKeyHex), false)
+		password, err = promptBLSProofPassword(ctx, pubKeyHex)
+		if err != nil {
+			return fmt.Errorf("failed to read BLS key password: %w", err)
+		}
 	}
 
 	keyjson, err := os.ReadFile(keyFile)
@@ -407,16 +435,20 @@ func blsGenerateProof(ctx *cli.Context) error {
 		utils.Fatalf("Failed to decrypt BLS key: %v", err)
 	}
 
-	operatorAddressByte := common.HexToAddress(operatorAddressHex).Bytes()
+	operator := common.HexToAddress(operatorAddressHex)
 	publicKeyByte := key.PublicKey.Marshal()
 	chainIDByte := new(big.Int).SetUint64(chainID).FillBytes(make([]byte, 32))
-	msgByte := crypto.Keccak256(operatorAddressByte, publicKeyByte, chainIDByte)
+	msgByte := crypto.Keccak256(operator.Bytes(), publicKeyByte, chainIDByte)
 	proof := key.SecretKey.Sign(msgByte)
 	proofByte := proof.Marshal()
 	if len(proofByte) == 0 {
 		return fmt.Errorf("Failed to sign message")
 	}
-	fmt.Printf("Proof: 0x%x\n", proofByte)
-
-	return nil
+	result := blsProof{ChainID: chainID, Operator: operator, PublicKey: publicKeyByte, Proof: proofByte}
+	if ctx.Bool("json") {
+		return json.NewEncoder(ctx.App.Writer).Encode(result)
+	}
+	_, err = fmt.Fprintf(ctx.App.Writer, "Chain ID: %d\nOperator: %s\nBLS public key: %s\nProof: %s\n",
+		result.ChainID, result.Operator, result.PublicKey, result.Proof)
+	return err
 }
