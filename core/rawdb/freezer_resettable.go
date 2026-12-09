@@ -143,12 +143,12 @@ func (f *resettableFreezer) Ancients() (uint64, error) {
 	return f.freezer.Ancients()
 }
 
-// Tail returns the number of first stored item in the freezer.
-func (f *resettableFreezer) Tail() (uint64, error) {
+// Tail returns the lowest accessible item index for the given tail group.
+func (f *resettableFreezer) Tail(group string) (uint64, error) {
 	f.lock.RLock()
 	defer f.lock.RUnlock()
 
-	return f.freezer.Tail()
+	return f.freezer.Tail(group)
 }
 
 // AncientSize returns the ancient size of the specified category.
@@ -185,33 +185,14 @@ func (f *resettableFreezer) TruncateHead(items uint64) (uint64, error) {
 	return f.freezer.TruncateHead(items)
 }
 
-// TruncateTail discards any recent data below the provided threshold number.
-// It returns the previous value
-func (f *resettableFreezer) TruncateTail(tail uint64) (uint64, error) {
+// TruncateTail discards data below the provided threshold for the named tail
+// group. It returns the previous tail of the group.
+func (f *resettableFreezer) TruncateTail(group string, tail uint64) (uint64, error) {
 	f.lock.RLock()
 	defer f.lock.RUnlock()
 
-	return f.freezer.TruncateTail(tail)
+	return f.freezer.TruncateTail(group, tail)
 }
-
-// ##CROSS: additional database tables
-// TruncateTableTail will truncate certain table to new tail.
-func (f *resettableFreezer) TruncateTableTail(kind string, tail uint64) (uint64, error) {
-	f.lock.RLock()
-	defer f.lock.RUnlock()
-
-	return f.freezer.TruncateTableTail(kind, tail)
-}
-
-// ResetTable will reset certain table with new start point.
-func (f *resettableFreezer) ResetTable(kind string, startAt uint64, onlyEmpty bool) error {
-	f.lock.RLock()
-	defer f.lock.RUnlock()
-
-	return f.freezer.ResetTable(kind, startAt, onlyEmpty)
-}
-
-// ##
 
 // SyncAncient flushes all data tables to disk.
 func (f *resettableFreezer) SyncAncient() error {
@@ -240,12 +221,11 @@ func cleanup(path string) error {
 	if err != nil {
 		return err
 	}
+	defer dir.Close()
+
 	names, err := dir.Readdirnames(0)
 	if err != nil {
 		return err
-	}
-	if cerr := dir.Close(); cerr != nil {
-		return cerr
 	}
 	for _, name := range names {
 		if name == filepath.Base(path)+tmpSuffix {

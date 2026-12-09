@@ -60,7 +60,6 @@ var (
 )
 
 func init() {
-
 	upgrades[forks.Prague] = make(map[uint64]*Upgrade)
 	upgrades[forks.Prague][0] = &Upgrade{
 		UpgradeName: forks.Prague.String(),

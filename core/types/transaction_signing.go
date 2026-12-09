@@ -85,8 +85,8 @@ func LatestSigner(config *params.ChainConfig) Signer {
 			signer = NewPragueSigner(config.ChainID)
 		case config.CancunTime != nil:
 			signer = NewCancunSigner(config.ChainID)
-		case config.AdventureTime != nil:
-			signer = NewAdventureSigner(config.ChainID) // ##CROSS: fork adventure
+		case config.AdventureTime != nil: // ##CROSS: fork adventure
+			signer = NewAdventureSigner(config.ChainID)
 		case config.LondonBlock != nil:
 			signer = NewLondonSigner(config.ChainID)
 		case config.BerlinBlock != nil:
@@ -345,7 +345,7 @@ func (s *modernSigner) Sender(tx *Transaction) (common.Address, error) {
 		return s.legacy.Sender(tx)
 	}
 	if tx.ChainId().Cmp(s.chainID) != 0 {
-		return common.Address{}, fmt.Errorf("%w: have %d want %d", ErrInvalidChainId, tx.ChainId(), s.chainID)
+		return common.Address{}, errInvalidChainID(tx.ChainId(), s.chainID)
 	}
 	// 'modern' txs are defined to use 0 and 1 as their recovery
 	// id, add 27 to become equivalent to unprotected Homestead signatures.
@@ -365,7 +365,7 @@ func (s *modernSigner) SignatureValues(tx *Transaction, sig []byte) (R, S, V *bi
 	// Check that chain ID of tx matches the signer. We also accept ID zero here,
 	// because it indicates that the chain ID was not specified in the tx.
 	if tx.inner.chainID().Sign() != 0 && tx.inner.chainID().Cmp(s.chainID) != 0 {
-		return nil, nil, nil, fmt.Errorf("%w: have %d want %d", ErrInvalidChainId, tx.inner.chainID(), s.chainID)
+		return nil, nil, nil, errInvalidChainID(tx.inner.chainID(), s.chainID)
 	}
 	R, S, _, err = decodeSignature(sig)
 	if err != nil {
@@ -379,7 +379,7 @@ func (s *modernSigner) SignatureValues(tx *Transaction, sig []byte) (R, S, V *bi
 // NewBreakpointSigner returns a signer that accepts
 // - EIP-7702 set code transactions
 // - EIP-4844 blob transactions
-// - fee delegated dynamic fee transactions (treats them as normal dynamic fee transactions)
+// - OIP-2 fee delegated dynamic fee transactions (treats them as normal dynamic fee transactions)
 // - EIP-1559 dynamic fee transactions
 // - EIP-2930 access list transactions,
 // - EIP-155 replay protected transactions, and
@@ -391,7 +391,7 @@ func NewBreakpointSigner(chainId *big.Int) Signer {
 // NewPragueSigner returns a signer that accepts
 // - EIP-7702 set code transactions
 // - EIP-4844 blob transactions
-// - fee delegated dynamic fee transactions (treats them as normal dynamic fee transactions)
+// - OIP-2 fee delegated dynamic fee transactions (treats them as normal dynamic fee transactions)
 // - EIP-1559 dynamic fee transactions
 // - EIP-2930 access list transactions,
 // - EIP-155 replay protected transactions, and
@@ -402,7 +402,7 @@ func NewPragueSigner(chainId *big.Int) Signer {
 
 // NewCancunSigner returns a signer that accepts
 // - EIP-4844 blob transactions
-// - fee delegated dynamic fee transactions (treats them as normal dynamic fee transactions)
+// - OIP-2 fee delegated dynamic fee transactions (treats them as normal dynamic fee transactions)
 // - EIP-1559 dynamic fee transactions
 // - EIP-2930 access list transactions,
 // - EIP-155 replay protected transactions, and
@@ -413,7 +413,7 @@ func NewCancunSigner(chainId *big.Int) Signer {
 
 // ##CROSS: fork adventure
 // NewAdventureSigner returns a signer that accepts
-// - fee delegated dynamic fee transactions (treats them as normal dynamic fee transactions)
+// - OIP-2 fee delegated dynamic fee transactions (treats them as normal dynamic fee transactions)
 // - EIP-1559 dynamic fee transactions
 // - EIP-2930 access list transactions,
 // - legacy Homestead transactions.
@@ -440,7 +440,7 @@ func NewEIP2930Signer(chainId *big.Int) Signer {
 // are replay-protected as well as unprotected homestead transactions.
 // Deprecated: always use the Signer interface type
 type EIP155Signer struct {
-	chainId, chainIdMul *big.Int
+	chainId *big.Int
 }
 
 func NewEIP155Signer(chainId *big.Int) EIP155Signer {
@@ -448,8 +448,7 @@ func NewEIP155Signer(chainId *big.Int) EIP155Signer {
 		chainId = new(big.Int)
 	}
 	return EIP155Signer{
-		chainId:    chainId,
-		chainIdMul: new(big.Int).Mul(chainId, big.NewInt(2)),
+		chainId: chainId,
 	}
 }
 
@@ -472,10 +471,11 @@ func (s EIP155Signer) Sender(tx *Transaction) (common.Address, error) {
 		return HomesteadSigner{}.Sender(tx)
 	}
 	if tx.ChainId().Cmp(s.chainId) != 0 {
-		return common.Address{}, fmt.Errorf("%w: have %d want %d", ErrInvalidChainId, tx.ChainId(), s.chainId)
+		return common.Address{}, errInvalidChainID(tx.ChainId(), s.chainId)
 	}
 	V, R, S := tx.RawSignatureValues()
-	V = new(big.Int).Sub(V, s.chainIdMul)
+	V = new(big.Int).Sub(V, s.chainId)
+	V = new(big.Int).Sub(V, s.chainId)
 	V.Sub(V, big8)
 	return recoverPlain(s.Hash(tx), R, S, V, true)
 }
@@ -492,7 +492,8 @@ func (s EIP155Signer) SignatureValues(tx *Transaction, sig []byte) (R, S, V *big
 	}
 	if s.chainId.Sign() != 0 {
 		V = big.NewInt(int64(sig[64] + 35))
-		V.Add(V, s.chainIdMul)
+		V.Add(V, s.chainId)
+		V.Add(V, s.chainId)
 	}
 	return R, S, V, nil
 }
@@ -610,6 +611,13 @@ func recoverPlain(sighash common.Hash, R, S, Vb *big.Int, homestead bool) (commo
 	var addr common.Address
 	copy(addr[:], crypto.Keccak256(pub[1:])[12:])
 	return addr, nil
+}
+
+func errInvalidChainID(have, want *big.Int) error {
+	if have.BitLen() > 256 {
+		return fmt.Errorf("%w: have %d-bit value want %d", ErrInvalidChainId, have.BitLen(), want)
+	}
+	return fmt.Errorf("%w: have %d want %d", ErrInvalidChainId, have, want)
 }
 
 // deriveChainId derives the chain id from the given v parameter

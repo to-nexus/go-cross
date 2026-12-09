@@ -69,10 +69,9 @@ var (
 
 var genesis = &core.Genesis{
 	Config: params.AllDevChainProtocolChanges,
-	Alloc: types.GenesisAlloc{
-		testAddr:           {Balance: testBalance},
-		revertContractAddr: {Code: revertCode},
-	},
+	// The config activates every fork from genesis, so the system contracts it
+	// calls into have to be deployed for the chain to be valid.
+	Alloc:     genesisAlloc(),
 	ExtraData: []byte("test genesis"),
 	Timestamp: 9000,
 	BaseFee:   big.NewInt(params.InitialBaseFee),
@@ -697,6 +696,49 @@ func testTransactionSender(t *testing.T, client *rpc.Client) {
 	}
 }
 
+func TestBlockReceiptsPreservesCanonicalFlag(t *testing.T) {
+	srv := rpc.NewServer()
+	service := &blockReceiptsTestService{calls: make(chan rpc.BlockNumberOrHash, 1)}
+	if err := srv.RegisterName("eth", service); err != nil {
+		t.Fatalf("failed to register service: %v", err)
+	}
+	defer srv.Stop()
+
+	client := rpc.DialInProc(srv)
+	defer client.Close()
+
+	ec := ethclient.NewClient(client)
+	defer ec.Close()
+
+	hash := common.HexToHash("0x01")
+	ref := rpc.BlockNumberOrHashWithHash(hash, true)
+
+	if _, err := ec.BlockReceipts(context.Background(), ref); err != nil {
+		t.Fatalf("BlockReceipts returned error: %v", err)
+	}
+
+	select {
+	case call := <-service.calls:
+		if call.BlockHash == nil || *call.BlockHash != hash {
+			t.Fatalf("unexpected block hash: got %v, want %v", call.BlockHash, hash)
+		}
+		if !call.RequireCanonical {
+			t.Fatalf("requireCanonical flag was lost: %+v", call)
+		}
+	default:
+		t.Fatal("service was not called")
+	}
+}
+
+type blockReceiptsTestService struct {
+	calls chan rpc.BlockNumberOrHash
+}
+
+func (s *blockReceiptsTestService) GetBlockReceipts(ctx context.Context, block rpc.BlockNumberOrHash) ([]*types.Receipt, error) {
+	s.calls <- block
+	return []*types.Receipt{}, nil
+}
+
 func newCanceledContext() context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -828,6 +870,12 @@ func TestSimulateV1(t *testing.T) {
 
 	if results[0].Calls[0].Error != nil {
 		t.Errorf("expected no error, got %v", results[0].Calls[0].Error)
+	}
+	if results[0].Calls[0].MaxUsedGas == 0 {
+		t.Error("expected maxUsedGas to be set")
+	}
+	if results[0].Calls[0].MaxUsedGas < results[0].Calls[0].GasUsed {
+		t.Errorf("expected maxUsedGas >= gasUsed, got %d < %d", results[0].Calls[0].MaxUsedGas, results[0].Calls[0].GasUsed)
 	}
 }
 
@@ -1020,8 +1068,12 @@ type txSyncTestAPI struct {
 }
 
 // SendRawTransactionSync records the JSON arguments sent by the client.
-func (api *txSyncTestAPI) SendRawTransactionSync(raw hexutil.Bytes, timeout json.RawMessage) (*types.Receipt, error) {
-	api.raw, api.timeout = raw, timeout
+// The timeout is a pointer because the server rejects null for required arguments.
+func (api *txSyncTestAPI) SendRawTransactionSync(raw hexutil.Bytes, timeout *json.RawMessage) (*types.Receipt, error) {
+	api.raw, api.timeout = raw, json.RawMessage("null")
+	if timeout != nil {
+		api.timeout = *timeout
+	}
 	return &types.Receipt{Logs: []*types.Log{}}, nil
 }
 
@@ -1061,3 +1113,12 @@ func TestClient_SendRawTransactionSync(t *testing.T) {
 }
 
 // ##
+
+// genesisAlloc funds the test accounts on top of the system contracts every
+// enabled fork calls into.
+func genesisAlloc() types.GenesisAlloc {
+	alloc := core.SystemContractAllocs()
+	alloc[testAddr] = types.Account{Balance: testBalance}
+	alloc[revertContractAddr] = types.Account{Code: revertCode}
+	return alloc
+}

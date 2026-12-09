@@ -273,7 +273,7 @@ func (api *AdminAPI) suspendTxFailure(ctx context.Context, tx *types.Transaction
 	if block == nil {
 		return fmt.Errorf("block %s is not found", lookup.BlockHash.Hex())
 	}
-	_, blockCtx, statedb, release, err := api.eth.stateAtTransaction(ctx, block, int(lookup.Index), 0)
+	_, blockCtx, statedb, release, err := api.eth.stateAtTransaction(ctx, block, int(lookup.Index))
 	if err != nil {
 		return err
 	}
@@ -282,8 +282,10 @@ func (api *AdminAPI) suspendTxFailure(ctx context.Context, tx *types.Transaction
 	if err != nil {
 		return err
 	}
-	statedb.SetTxContext(tx.Hash(), int(lookup.Index))
-	res, err := core.ApplyMessage(vm.NewEVM(blockCtx, statedb, bc.Config(), vm.Config{}), msg, new(core.GasPool).AddGas(tx.Gas()))
+	statedb.SetTxContext(tx.Hash(), int(lookup.Index), uint32(lookup.Index)+1)
+	evm := vm.NewEVM(blockCtx, statedb, bc.Config(), vm.Config{})
+	defer evm.Release()
+	res, err := core.ApplyMessage(evm, msg, core.NewGasPool(tx.Gas()))
 	switch {
 	case err != nil:
 		return err

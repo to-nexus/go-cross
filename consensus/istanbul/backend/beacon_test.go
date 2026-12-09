@@ -158,7 +158,7 @@ func TestBeacon_IstanbulFinalization(t *testing.T) {
 			}{
 				{"Istanbul", true, true, 0},
 				{"Istanbul before Shanghai", true, false, 0},
-				{"PoS withdrawals unchanged", false, true, 7 * params.GWei},
+				{"PoS withdrawals left to core.PostExecution", false, true, 0},
 			} {
 				t.Run(test.name, func(t *testing.T) {
 					chain, block := newBeaconTestChain(t)

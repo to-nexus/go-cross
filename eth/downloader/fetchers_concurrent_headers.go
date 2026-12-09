@@ -22,7 +22,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/eth/protocols/eth"
-	"github.com/ethereum/go-ethereum/log"
 )
 
 // headerQueue implements typedQueue and is a type adapter between the generic
@@ -39,6 +38,12 @@ func (q *headerQueue) waker() chan bool {
 // by the concurrent downloader.
 func (q *headerQueue) pending() int {
 	return q.queue.PendingHeaders()
+}
+
+// next returns false: header batches are handed out in any order, and the
+// block range announcements of the peers do not restrict them.
+func (q *headerQueue) next() (uint64, bool) {
+	return 0, false
 }
 
 // capacity is responsible for calculating how many headers a particular peer is
@@ -59,17 +64,10 @@ func (q *headerQueue) reserve(peer *peerConnection, items int) (*fetchRequest, b
 	return q.queue.ReserveHeaders(peer, items), false, false
 }
 
-// unreserve is responsible for removing the current header retrieval allocation
-// assigned to a specific peer and placing it back into the pool to allow
-// reassigning to some other peer.
-func (q *headerQueue) unreserve(peer string) int {
-	fails := q.queue.ExpireHeaders(peer)
-	if fails > 2 {
-		log.Trace("Header delivery timed out", "peer", peer)
-	} else {
-		log.Debug("Header delivery stalling", "peer", peer)
-	}
-	return fails
+// requeue is responsible for placing the current header retrieval allocation of
+// a specific peer back into the pool to allow reassigning to some other peer.
+func (q *headerQueue) requeue(peer string) {
+	q.queue.RequeueHeaders(peer)
 }
 
 // request is responsible for converting a generic fetch request into a header
@@ -96,5 +94,19 @@ func (q *headerQueue) deliver(peer *peerConnection, packet *eth.Response) (int, 
 	}
 	return accepted, err
 }
+
+// stalled returns an empty peer id: the skeleton is filled out of order, so no
+// header request holds back the others.
+func (q *headerQueue) stalled(threshold time.Duration) string {
+	return ""
+}
+
+// metrics returns the collectors the concurrent fetcher reports the scheduling
+// state of header retrievals into.
+func (q *headerQueue) metrics() *fetchMetrics {
+	return headerFetchMetrics
+}
+
+var headerFetchMetrics = newFetchMetrics("headers")
 
 // ##

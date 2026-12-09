@@ -535,7 +535,7 @@ func TestApplySystemTransaction(t *testing.T) {
 		Difficulty: big.NewInt(0),
 		Time:       1_000_000_000,
 	}
-	deleteEmptyObjects := chainConfig.IsEIP158(header.Number)
+	rules := chainConfig.Rules(header.Number, false, header.Time)
 	tx := types.MustSignNewTx(key, signer, &types.LegacyTx{
 		Nonce:    0,
 		GasPrice: big.NewInt(0),
@@ -564,7 +564,7 @@ func TestApplySystemTransaction(t *testing.T) {
 		assert.Equal(t, uint256.NewInt(100), stateDB.GetBalance(to))
 		assert.Equal(t, new(uint256.Int).Sub(funds, uint256.NewInt(100)), stateDB.GetBalance(sender))
 
-		replayRoot = stateDB.IntermediateRoot(deleteEmptyObjects)
+		replayRoot = stateDB.IntermediateRoot(rules)
 	})
 
 	t.Run("consensus path", func(t *testing.T) {
@@ -580,7 +580,7 @@ func TestApplySystemTransaction(t *testing.T) {
 		err = engine.applySystemTransaction(msg, tx, stateDB, header, &chainMock{config: chainConfig}, header.Coinbase, &txs, &receipts, &usedGas, nil)
 		require.NoError(t, err)
 
-		consensusRoot = stateDB.IntermediateRoot(deleteEmptyObjects)
+		consensusRoot = stateDB.IntermediateRoot(rules)
 	})
 
 	// Both state should be equal

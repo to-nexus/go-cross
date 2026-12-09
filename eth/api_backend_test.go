@@ -218,11 +218,15 @@ func TestEthAPIBackend_SetHead(t *testing.T) {
 	newBackend := func(t *testing.T) *EthAPIBackend {
 		db := rawdb.NewMemoryDatabase()
 		engine := beacon.New(ethash.NewFaker())
-		chain, err := core.NewBlockChain(db, gspec, engine, core.DefaultConfig().WithStateScheme(rawdb.PathScheme))
+		// The post-merge forks call into system contracts, which must exist for the blocks to be generated.
+		genesis := *gspec
+		genesis.Alloc = core.SystemContractAllocs()
+		genesis.Alloc[address] = types.Account{Balance: funds}
+		chain, err := core.NewBlockChain(db, &genesis, engine, core.DefaultConfig().WithStateScheme(rawdb.PathScheme))
 		require.NoError(t, err)
 		t.Cleanup(chain.Stop)
 
-		_, blocks, _ := core.GenerateChainWithGenesis(gspec, engine, 10, func(i int, b *core.BlockGen) {
+		_, blocks, _ := core.GenerateChainWithGenesis(&genesis, engine, 10, func(i int, b *core.BlockGen) {
 			b.AddTx(makeTx(uint64(i), nil, nil, key)) // change the state root in each block
 		})
 		_, err = chain.InsertChain(blocks)

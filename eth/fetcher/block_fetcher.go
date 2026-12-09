@@ -542,7 +542,12 @@ func (f *BlockFetcher) loop() {
 					case res := <-resCh:
 						res.Done <- nil
 						// Ignoring withdrawals here, will set it to empty later if EmptyWithdrawalsHash in header.
-						txs, uncles, _, sidecars := res.Res.(*eth.BlockBodiesResponse).Unpack() // ##CROSS: blob sidecars
+						txs, uncles, _, sidecars, err := res.Res.(*eth.BlockBodiesResponse).Unpack() // ##CROSS: blob sidecars
+						if err != nil {
+							// The bodies are decoded lazily, a malformed item is a protocol violation.
+							f.dropPeer(peer)
+							return
+						}
 						f.FilterBodies(peer, txs, uncles, sidecars, time.Now())
 
 					case <-timeout.C:
