@@ -65,7 +65,6 @@ var (
 	shanghaiInstructionSet         = newShanghaiInstructionSet()
 	adventureInstructionSet        = newAdventureInstructionSet() // ##CROSS: fork adventure
 	cancunInstructionSet           = newCancunInstructionSet()
-	verkleInstructionSet           = newVerkleInstructionSet()
 	pragueInstructionSet           = newPragueInstructionSet()
 	breakpointInstructionSet       = newBreakpointInstructionSet() // ##CROSS: fork breakpoint
 	osakaInstructionSet            = newOsakaInstructionSet()
@@ -96,12 +95,6 @@ func validate(jt JumpTable) JumpTable {
 
 func newBogotaInstructionSet() JumpTable {
 	instructionSet := newAmsterdamInstructionSet()
-	return validate(instructionSet)
-}
-
-func newVerkleInstructionSet() JumpTable {
-	instructionSet := newShanghaiInstructionSet()
-	enable4762(&instructionSet)
 	return validate(instructionSet)
 }
 

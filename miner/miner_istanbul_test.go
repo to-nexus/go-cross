@@ -366,9 +366,9 @@ func TestWorker_BuildImportParity(t *testing.T) {
 		require.NoError(t, ichain.Validator().ValidateBody(block))
 		statedb, err := ichain.StateAt(parent.Root(), parent.Number(), parent.Time())
 		require.NoError(t, err)
-		res, err := ichain.Processor().Process(context.Background(), block, statedb, nil, nil, vm.Config{}, nil)
+		res, err := ichain.Processor().Process(context.Background(), block, statedb, nil, nil, vm.Config{}, nil, nil)
 		require.NoError(t, err)
-		require.NoError(t, ichain.Validator().ValidateState(block, statedb, res, false))
+		require.NoError(t, ichain.Validator().ValidateState(block, statedb, res, false, nil))
 
 		require.Len(t, res.Receipts, len(receipts))
 		var built, imported []uint

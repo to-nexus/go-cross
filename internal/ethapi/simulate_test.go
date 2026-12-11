@@ -21,9 +21,13 @@ import (
 	"math/big"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/internal/ethapi/override"
+	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/trie"
 )
 
 func TestSimulateSanitizeBlockOrder(t *testing.T) {
@@ -149,3 +153,53 @@ func TestSimBlockUnmarshalOverrideKeys(t *testing.T) {
 		}
 	}
 }
+
+// ##CROSS: istanbul
+// TestSimBlockResultSystemTxSender checks that the senders of a simulated block
+// are set by transaction index, and that the system transactions Istanbul
+// appends after the simulated calls keep the sender of their signature.
+func TestSimBlockResultSystemTxSender(t *testing.T) {
+	var (
+		config    = params.TestChainConfig
+		key, _    = crypto.GenerateKey()
+		validator = crypto.PubkeyToAddress(key.PublicKey)
+		caller    = common.Address{0x01}
+		header    = &types.Header{Number: big.NewInt(1), Time: 1, BaseFee: big.NewInt(1)}
+		signer    = types.MakeSigner(config, header.Number, header.Time)
+	)
+	call := types.NewTx(&types.DynamicFeeTx{ChainID: config.ChainID, To: &common.Address{0x02}, Gas: 21000})
+	system, err := types.SignTx(types.NewTransaction(0, common.Address{0x03}, nil, 21000, nil, nil), signer, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &simBlockResult{
+		fullTx:      true,
+		chainConfig: config,
+		Block:       types.NewBlock(header, &types.Body{Transactions: types.Transactions{call, system}}, nil, trie.NewStackTrie(nil)),
+		td:          big.NewInt(1),
+		senders:     []common.Address{caller},
+	}
+	enc, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dec struct {
+		Transactions []struct {
+			From common.Address `json:"from"`
+		} `json:"transactions"`
+	}
+	if err := json.Unmarshal(enc, &dec); err != nil {
+		t.Fatal(err)
+	}
+	if len(dec.Transactions) != 2 {
+		t.Fatalf("transaction count mismatch: have %d, want 2", len(dec.Transactions))
+	}
+	if dec.Transactions[0].From != caller {
+		t.Errorf("call sender mismatch: have %v, want %v", dec.Transactions[0].From, caller)
+	}
+	if dec.Transactions[1].From != validator {
+		t.Errorf("system tx sender mismatch: have %v, want %v", dec.Transactions[1].From, validator)
+	}
+}
+
+// ##

@@ -57,6 +57,9 @@ linters:
           - unused
         path: eth/handler.go # we omit beacon calls
       - linters:
+          - unconvert
+        path: metrics/cpu_darwin.go # host_t and mach_port_t are the same type on darwin only
+      - linters:
           - deadcode
           - staticcheck
         path: crypto/bn256/cloudflare/optate.go
