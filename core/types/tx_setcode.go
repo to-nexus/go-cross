@@ -88,7 +88,6 @@ type authorizationMarshaling struct {
 	S       hexutil.U256
 }
 
-// ##CROSS: fix upstream 3dee18e71
 // yParityJSON is the JSON encoding of an authorization's y-parity: a hex
 // quantity that must fit in uint8. Values other than 0 or 1 are valid on chain
 // (the authorization is skipped), so they must still decode.
@@ -111,8 +110,6 @@ func (y *yParityJSON) UnmarshalJSON(input []byte) error {
 	*y = yParityJSON(v)
 	return nil
 }
-
-// ##
 
 // SignSetCode creates a signed the SetCode authorization.
 func SignSetCode(prv *ecdsa.PrivateKey, auth SetCodeAuthorization) (SetCodeAuthorization, error) {
