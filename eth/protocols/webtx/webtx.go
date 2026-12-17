@@ -79,6 +79,9 @@ type TxPool interface {
 	Add(txs []*types.Transaction, sync bool) []error
 }
 
+// ErrNotAccepted is returned by a TxPool that does not take browser transactions at the moment.
+var ErrNotAccepted = errors.New("browser transactions are not accepted by this node") // ##CROSS: peer permission
+
 // NewProtocol returns the browser tx-submission subprotocol.
 func NewProtocol(pool TxPool) p2p.Protocol {
 	return p2p.Protocol{
@@ -120,7 +123,7 @@ func handle(pool TxPool, rw p2p.MsgReadWriter) error {
 	invalid := false
 	for i, err := range errs {
 		results[i].Result = txResultCode(err)
-		if results[i].Result != txResultOK {
+		if results[i].Result != txResultOK && !errors.Is(err, ErrNotAccepted) { // ##CROSS: peer permission
 			invalid = true
 		}
 	}
@@ -153,6 +156,7 @@ func txResultCode(err error) uint8 {
 	case errors.Is(err, txpool.ErrTxGasPriceTooLow):
 		return txResultGasPriceTooLow
 	case errors.Is(err, core.ErrInsufficientFunds),
+		errors.Is(err, core.ErrFeePayerInsufficientFunds), // ##CROSS: fee delegation
 		errors.Is(err, txpool.ErrNegativeValue):
 		return txResultInsufficientFunds
 	case errors.Is(err, txpool.ErrGasLimit),
@@ -170,7 +174,8 @@ func txResultCode(err error) uint8 {
 		errors.Is(err, txpool.ErrAccountLimitExceeded),
 		errors.Is(err, blobpool.ErrConversionQueueClosed),
 		errors.Is(err, blobpool.ErrConversionInterrupted),
-		errors.Is(err, blobpool.ErrConversionQueueOverloaded):
+		errors.Is(err, blobpool.ErrConversionQueueOverloaded),
+		errors.Is(err, ErrNotAccepted): // ##CROSS: peer permission
 		return txResultPoolError
 	default:
 		return txResultInvalidTx
