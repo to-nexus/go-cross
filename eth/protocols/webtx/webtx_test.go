@@ -17,10 +17,12 @@
 package webtx
 
 import (
+	"fmt"
 	"math/big"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/p2p"
@@ -132,3 +134,54 @@ func TestBrowserTxSubprotocolInvalid(t *testing.T) {
 		t.Fatalf("Run returned %v, want %v", err, p2p.DiscSubprotocolError)
 	}
 }
+
+// ##CROSS: fee delegation
+func TestTxResultCodeFeePayerFunds(t *testing.T) {
+	err := fmt.Errorf("%w: address %v", core.ErrFeePayerInsufficientFunds, common.Address{1})
+	if have := txResultCode(err); have != txResultInsufficientFunds {
+		t.Fatalf("got result %d, want %d", have, txResultInsufficientFunds)
+	}
+}
+
+// ##
+
+// ##CROSS: peer permission
+func TestBrowserTxSubprotocolNotAccepted(t *testing.T) {
+	key, _ := crypto.GenerateKey()
+	signer := types.LatestSignerForChainID(big.NewInt(1))
+	tx, err := types.SignTx(types.NewTransaction(0, common.Address{1}, big.NewInt(0), params.TxGas, big.NewInt(1), nil), signer, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proto := NewProtocol(&stubTxPool{err: ErrNotAccepted})
+
+	app, srv := p2p.MsgPipe()
+	defer app.Close()
+	runErr := make(chan error, 1)
+	go func() { runErr <- proto.Run(nil, srv) }()
+
+	var packet TxSubmit
+	if err := packet.Append(tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := p2p.Send(app, txSubmitMsg, packet); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := app.ReadMsg()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var results []TxResult
+	if err := msg.Decode(&results); err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || results[0].Result != txResultPoolError {
+		t.Fatalf("got results %v, want [%d]", results, txResultPoolError)
+	}
+	// A rejection by node policy must not penalize the peer.
+	if err := <-runErr; err != nil {
+		t.Fatalf("Run returned %v, want nil", err)
+	}
+}
+
+// ##
