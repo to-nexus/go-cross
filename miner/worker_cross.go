@@ -406,27 +406,28 @@ func (w *worker) etherbase() common.Address {
 	return w.coinbase
 }
 
-// pending returns the block being sealed. If the node isn't sealing, it returns
-// the head block instead of building a pending block.
+// pending returns the block being sealed. If the node isn't sealing, or that
+// block is not built on the head block, it returns the head block instead.
 func (w *worker) pending() (*types.Block, types.Receipts, *state.StateDB) {
+	head := w.chain.CurrentBlock()
+	if head == nil {
+		return nil, nil, nil
+	}
 	if w.isRunning() {
 		w.snapshotMu.RLock()
 		block, receipts, state := w.snapshotBlock, w.snapshotReceipts, w.snapshotState
 		w.snapshotMu.RUnlock()
-		if block != nil && state != nil {
+		// A block left from before mining stopped can be built on an older head.
+		if block != nil && state != nil && block.ParentHash() == head.Hash() {
 			return block, receipts, state.Copy()
 		}
 	}
 	// fallback to latest block
-	block := w.chain.CurrentBlock()
-	if block == nil {
-		return nil, nil, nil
-	}
-	stateDb, err := w.chain.StateAt(block.Root, block.Number, block.Time)
+	stateDb, err := w.chain.StateAt(head.Root, head.Number, head.Time)
 	if err != nil {
 		return nil, nil, nil
 	}
-	return w.chain.GetBlockByHash(block.Hash()), w.chain.GetReceiptsByHash(block.Hash()), stateDb
+	return w.chain.GetBlockByHash(head.Hash()), w.chain.GetReceiptsByHash(head.Hash()), stateDb
 }
 
 // start sets the running status as 1 and triggers new work submitting.
@@ -909,6 +910,15 @@ func (w *worker) commit(env *environment, interval func(), update bool, start ti
 		env.txs = body.Transactions
 		env.receipts = receipts
 
+		// The receipts were made before the block hash was known (see applyTransaction).
+		hash := block.Hash()
+		for _, receipt := range receipts {
+			receipt.BlockHash = hash
+			for _, l := range receipt.Logs {
+				l.BlockHash = hash
+			}
+		}
+
 		// ##CROSS: blob sidecars
 		// If Cancun enabled, sidecars can't be nil then.
 		if w.chainConfig.IsCancun(env.header.Number, env.header.Time) && env.sidecars == nil {
@@ -916,6 +926,12 @@ func (w *worker) commit(env *environment, interval func(), update bool, start ti
 		}
 		block = block.WithSidecars(env.sidecars)
 		// ##
+
+		// Publish the pending block only after it is finalized. If mining stops after the
+		// transactions are filled, the block is not assembled and the last snapshot stays.
+		if update {
+			w.updateSnapshot(env)
+		}
 
 		// Create a local environment copy, avoid the data race with snapshot state.
 		// https://github.com/ethereum/go-ethereum/issues/24299
@@ -935,9 +951,6 @@ func (w *worker) commit(env *environment, interval func(), update bool, start ti
 				log.Info("Worker has exited")
 			}
 		}
-	}
-	if update {
-		w.updateSnapshot(env)
 	}
 	return nil
 }
