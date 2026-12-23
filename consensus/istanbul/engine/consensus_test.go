@@ -316,6 +316,41 @@ func TestVerifyValidators(t *testing.T) {
 			assert.Equal(t, tt.expectedCalls, mockBackend.callCnt)
 		})
 	}
+
+	// The contract is not deployed, so the header must match the snapshot at the parent.
+	fallbackTests := []struct {
+		name             string
+		headerValidators []common.Address
+		headerSigners    []types.BLSPublicKey
+		expectedErr      error
+	}{
+		{"snapshot fallback success", []common.Address{addr1, addr2}, []types.BLSPublicKey{signerKey1, signerKey2}, nil},
+		{"snapshot fallback validator mismatch", []common.Address{addr1, addr3}, []types.BLSPublicKey{signerKey1, signerKey2}, errValidatorSetMismatch},
+		{"snapshot fallback signer mismatch", []common.Address{addr1, addr2}, []types.BLSPublicKey{signerKey3, signerKey2}, errValidatorSignerMismatch},
+		{"snapshot fallback missing signers", []common.Address{addr1, addr2}, nil, errValidatorSignerMismatch},
+	}
+	for _, tt := range fallbackTests {
+		t.Run(tt.name, func(t *testing.T) {
+			engine := &Engine{
+				cfg:             &istanbul.Config{ValidatorEpochLength: 100},
+				contractBackend: &mockContractBackend{},
+				validatorSet:    breakpoint.NewValidatorSet(),
+				consensus: &mockIstanbulEngine{
+					validators: []common.Address{addr1, addr2},
+					signers:    []types.BLSPublicKey{signerKey1, signerKey2},
+				},
+			}
+			parent := &types.Header{Number: big.NewInt(99)}
+			header := createHeaderWithValidatorsAndSigners(t, 100, tt.headerValidators, tt.headerSigners)
+			header.ParentHash = parent.Hash()
+			chain := &mockChainHeaderReader{
+				headers: map[common.Hash]*types.Header{parent.Hash(): parent},
+				config:  params.TestChainConfig,
+			}
+
+			require.ErrorIs(t, engine.verifyValidators(chain, header), tt.expectedErr)
+		})
+	}
 }
 
 func packActiveValidatorsResponse(t *testing.T, validators []common.Address, signers [][]byte) []byte {
@@ -817,6 +852,7 @@ func (m *mockChainHeaderReader) GetTd(hash common.Hash, number uint64) *big.Int 
 type mockIstanbulEngine struct {
 	consensus.Engine
 	validators []common.Address
+	signers    []types.BLSPublicKey
 }
 
 var _ consensus.Engine = (*mockIstanbulEngine)(nil)
@@ -831,8 +867,8 @@ func (m *mockIstanbulEngine) IsSystemContract(to *common.Address) bool {
 func (m *mockIstanbulEngine) EstimateGasForSystemTxs(chain consensus.ChainHeaderReader, header *types.Header) uint64 {
 	return 0
 }
-func (m *mockIstanbulEngine) ValidatorsAt(chain consensus.ChainHeaderReader, header *types.Header) []common.Address {
-	return append([]common.Address(nil), m.validators...)
+func (m *mockIstanbulEngine) ValidatorsAt(chain consensus.ChainHeaderReader, header *types.Header) ([]common.Address, []types.BLSPublicKey) {
+	return append([]common.Address(nil), m.validators...), append([]types.BLSPublicKey(nil), m.signers...)
 }
 func (m *mockIstanbulEngine) ApplySystemTransaction(evm *vm.EVM, header *types.Header, tx *types.Transaction, txIndex int) error {
 	return nil
