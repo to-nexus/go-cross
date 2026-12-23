@@ -315,6 +315,33 @@ func TestBackend_IsValidatorAt(t *testing.T) {
 
 // ##
 
+// ##CROSS: bls seal
+func TestBackend_ValidatorsAt(t *testing.T) {
+	chain, engine := newBlockChain(1)
+	defer engine.Stop()
+	head := chain.CurrentHeader()
+
+	t.Run("returns keys in address order", func(t *testing.T) {
+		low, high := common.HexToAddress("0x01"), common.HexToAddress("0x02")
+		lowKey, highKey := types.BytesToBLSPublicKey([]byte{1}), types.BytesToBLSPublicKey([]byte{2})
+		valSet := validator.NewSet([]common.Address{high, low}, []types.BLSPublicKey{highKey, lowKey}, engine.config.ProposerPolicy)
+		engine.recents.Add(head.Hash(), newSnapshot(0, head.Number.Uint64(), head.Hash(), valSet))
+
+		validators, signers := engine.ValidatorsAt(chain, head)
+		require.Equal(t, []common.Address{low, high}, validators)
+		require.Equal(t, []types.BLSPublicKey{lowKey, highKey}, signers)
+	})
+
+	t.Run("returns nothing when the snapshot is unavailable", func(t *testing.T) {
+		unknown := &types.Header{Number: big.NewInt(5), ParentHash: common.Hash{0x01}}
+		validators, signers := engine.ValidatorsAt(chain, unknown)
+		require.Empty(t, validators)
+		require.Empty(t, signers)
+	})
+}
+
+// ##
+
 // ##CROSS: istanbul status limit
 func TestAPI_Status(t *testing.T) {
 	chain, engine := newBlockChain(1)
