@@ -585,6 +585,25 @@ func TestApplySystemTransaction(t *testing.T) {
 
 	// Both state should be equal
 	assert.Equal(t, replayRoot, consensusRoot)
+
+	t.Run("tx end hook", func(t *testing.T) {
+		// Tracers such as callTracer only set OnTxEndV2, which must see the system transaction end.
+		stateDB := newTestStateDB(t)
+		stateDB.AddBalance(sender, funds, tracing.BalanceChangeUnspecified)
+		var receipt *types.Receipt
+		hooks := &tracing.Hooks{
+			OnTxEndV2: func(r *types.Receipt, _ *tracing.TxGasUsage, err error) {
+				require.NoError(t, err)
+				receipt = r
+			},
+		}
+		blockCtx := core.NewEVMBlockContext(header, &chainMock{config: chainConfig}, &header.Coinbase)
+		evm := vm.NewEVM(blockCtx, stateDB, chainConfig, vm.Config{Tracer: hooks})
+
+		require.NoError(t, engine.ApplySystemTransaction(evm, header, tx, 0))
+		require.NotNil(t, receipt)
+		assert.Equal(t, tx.Hash(), receipt.TxHash)
+	})
 }
 
 // ##

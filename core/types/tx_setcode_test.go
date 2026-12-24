@@ -72,7 +72,6 @@ func TestParseDelegation(t *testing.T) {
 	}
 }
 
-// ##CROSS: fix upstream 3dee18e71
 // TestSetCodeAuthorizationJSONYParity checks that the yParity field of an
 // authorization must fit in uint8 when decoded from JSON, instead of being
 // truncated. Values above 1 (e.g. legacy 27/28) are valid on chain.
@@ -107,5 +106,3 @@ func TestSetCodeAuthorizationJSONYParity(t *testing.T) {
 		}
 	}
 }
-
-// ##

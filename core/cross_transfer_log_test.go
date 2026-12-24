@@ -17,7 +17,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
-	"github.com/kylelemons/godebug/diff"
 )
 
 // ##CROSS: transfer log
@@ -407,9 +406,8 @@ func crossCheckReceipts(t *testing.T, prefix string, got, want types.Receipts) {
 			t.Fatalf("[%v] error marshaling input receipts: %s", prefix, err)
 		}
 
-		d := diff.Diff(string(r1), string(r2))
-		if d != "" {
-			t.Fatalf("[%v] unexpected receipt: %s", prefix, d)
+		if string(r1) != string(r2) {
+			t.Fatalf("[%v] unexpected receipt:\nhave %s\nwant %s", prefix, r1, r2)
 		}
 	}
 }

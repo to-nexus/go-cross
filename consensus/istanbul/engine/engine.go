@@ -1560,8 +1560,8 @@ func executeSystemTransaction(evm *vm.EVM, msg *core.Message, tx *types.Transact
 		if tracer.OnSystemCallEnd != nil {
 			defer tracer.OnSystemCallEnd()
 		}
-		if tracer.OnTxEnd != nil {
-			defer func() { tracer.OnTxEnd(receipt, err) }()
+		if tracer.HasTxEndHook() {
+			defer func() { tracer.EmitTxEnd(receipt, nil, err) }()
 		}
 	}
 
@@ -1582,13 +1582,10 @@ func executeSystemTransaction(evm *vm.EVM, msg *core.Message, tx *types.Transact
 	}
 	*usedGas += gasUsed
 
-	if state.AccessEvents() != nil {
-		state.AccessEvents().Merge(evm.AccessEvents)
-	}
-
 	receipt = types.NewReceipt(root, false, *usedGas)
 	receipt.TxHash = tx.Hash()
 	receipt.GasUsed = gasUsed
+	receipt.EffectiveGasPrice = msg.GasPrice.ToBig()
 	receipt.Logs = state.GetLogs(tx.Hash(), header.Number.Uint64(), header.Hash(), header.Time)
 	receipt.Bloom = types.CreateBloom(receipt)
 	receipt.BlockHash = header.Hash()

@@ -16,11 +16,6 @@
 
 package eth
 
-// ##CROSS: peer permission
-//
-// When this node is a validator, it only connects to eligible validators and to
-// static/trusted nodes; otherwise it applies no restriction (open).
-
 import (
 	"errors"
 
@@ -30,6 +25,11 @@ import (
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/p2p/enode"
 )
+
+// ##CROSS: peer permission
+//
+// When this node is a validator, it only connects to eligible validators and to
+// static/trusted nodes; otherwise it applies no restriction (open).
 
 // ValidatorChecker decides whether an address is an eligible validator.
 type ValidatorChecker interface {
@@ -127,6 +127,17 @@ func (pp *PermissionPeers) PeerAllowed(id enode.ID, trusted, static bool) bool {
 		return true
 	}
 	return pp.verifyPermission(id, trusted, static) == nil
+}
+
+// BrowserAllowed reports whether anonymous browser peers may connect. A validator
+// rejects them, and so does a node whose own status is unknown (fail-closed); nil
+// receiver allows them.
+func (pp *PermissionPeers) BrowserAllowed() bool {
+	if pp == nil {
+		return true
+	}
+	self, err := pp.selfIsValidatorNode()
+	return err == nil && !self
 }
 
 // checkPeerPermission is called from Handshake: it verifies the peer and returns an error

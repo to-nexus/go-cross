@@ -366,9 +366,9 @@ func TestWorker_BuildImportParity(t *testing.T) {
 		require.NoError(t, ichain.Validator().ValidateBody(block))
 		statedb, err := ichain.StateAt(parent.Root(), parent.Number(), parent.Time())
 		require.NoError(t, err)
-		res, err := ichain.Processor().Process(context.Background(), block, statedb, nil, nil, vm.Config{}, nil)
+		res, err := ichain.Processor().Process(context.Background(), block, statedb, nil, nil, vm.Config{}, nil, nil)
 		require.NoError(t, err)
-		require.NoError(t, ichain.Validator().ValidateState(block, statedb, res, false))
+		require.NoError(t, ichain.Validator().ValidateState(block, statedb, res, false, nil))
 
 		require.Len(t, res.Receipts, len(receipts))
 		var built, imported []uint
@@ -400,13 +400,36 @@ func TestWorker_BuildImportParity(t *testing.T) {
 		require.NoError(t, w.fillTransactions(context.Background(), nil, env))
 		require.Equal(t, len(txs), env.tcount)
 
-		body := types.Body{Transactions: env.txs}
-		if env.header.EmptyWithdrawalsHash() {
-			body.Withdrawals = make([]*types.Withdrawal, 0)
-		}
-		block, receipts, err := w.engine.FinalizeAndAssemble(w.chain, env.header, env.state, &body, env.receipts, nil)
-		require.NoError(t, err)
+		// A commit after mining stopped must not publish the unfinished block.
+		require.NoError(t, w.worker.commit(env, nil, true, time.Now()))
+		require.Nil(t, w.worker.snapshotBlock, "unfinished block published as pending")
+
+		// Commit through the worker without sealing and read back the pending block.
+		w.worker.skipSealHook = func(*task) bool { return true }
+		w.worker.running.Store(true)
+		defer w.worker.running.Store(false)
+		require.NoError(t, w.worker.commit(env, nil, true, time.Now()))
+
+		block, receipts, _ := w.worker.pending()
 		require.Greater(t, len(block.Transactions()), env.tcount, "missing system transactions")
 		importBlock(block, receipts)
+
+		// The pending receipts and their logs must point to the pending block.
+		var logs int
+		for i, receipt := range receipts {
+			require.Equal(t, block.Hash(), receipt.BlockHash, "receipt %d", i)
+			for _, l := range receipt.Logs {
+				require.Equal(t, block.Hash(), l.BlockHash, "receipt %d log %d", i, l.Index)
+				logs++
+			}
+		}
+		require.NotZero(t, logs, "no logs to check")
+
+		// A pending block built on another head is not served.
+		w.worker.snapshotMu.Lock()
+		w.worker.snapshotBlock = block.WithSeal(&types.Header{ParentHash: common.Hash{1}, Number: block.Number()})
+		w.worker.snapshotMu.Unlock()
+		block, _, _ = w.worker.pending()
+		require.Equal(t, chain.CurrentBlock().Hash(), block.Hash(), "stale pending block served")
 	})
 }

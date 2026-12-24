@@ -33,6 +33,9 @@ func (c Config) MarshalTOML() (interface{}, error) {
 		NodeDatabase         string           `toml:",omitempty"`
 		Protocols            []Protocol       `toml:"-" json:"-"`
 		ListenAddr           string
+		ListenQUICAddr       string
+		MaxBrowserPeers      int `toml:",omitempty"`
+		MaxBrowserPeersPerIP int `toml:",omitempty"`
 		DiscAddr             string
 		NAT                  nat.Interface `toml:",omitempty"`
 		Dialer               NodeDialer    `toml:"-"`
@@ -58,6 +61,9 @@ func (c Config) MarshalTOML() (interface{}, error) {
 	enc.NodeDatabase = c.NodeDatabase
 	enc.Protocols = c.Protocols
 	enc.ListenAddr = c.ListenAddr
+	enc.ListenQUICAddr = c.ListenQUICAddr
+	enc.MaxBrowserPeers = c.MaxBrowserPeers
+	enc.MaxBrowserPeersPerIP = c.MaxBrowserPeersPerIP
 	enc.DiscAddr = c.DiscAddr
 	enc.NAT = c.NAT
 	enc.Dialer = c.Dialer
@@ -87,6 +93,9 @@ func (c *Config) UnmarshalTOML(unmarshal func(interface{}) error) error {
 		NodeDatabase         *string          `toml:",omitempty"`
 		Protocols            []Protocol       `toml:"-" json:"-"`
 		ListenAddr           *string
+		ListenQUICAddr       *string
+		MaxBrowserPeers      *int `toml:",omitempty"`
+		MaxBrowserPeersPerIP *int `toml:",omitempty"`
 		DiscAddr             *string
 		NAT                  *configNAT `toml:",omitempty"`
 		Dialer               NodeDialer `toml:"-"`
@@ -148,6 +157,15 @@ func (c *Config) UnmarshalTOML(unmarshal func(interface{}) error) error {
 	}
 	if dec.ListenAddr != nil {
 		c.ListenAddr = *dec.ListenAddr
+	}
+	if dec.ListenQUICAddr != nil {
+		c.ListenQUICAddr = *dec.ListenQUICAddr
+	}
+	if dec.MaxBrowserPeers != nil {
+		c.MaxBrowserPeers = *dec.MaxBrowserPeers
+	}
+	if dec.MaxBrowserPeersPerIP != nil {
+		c.MaxBrowserPeersPerIP = *dec.MaxBrowserPeersPerIP
 	}
 	if dec.DiscAddr != nil {
 		c.DiscAddr = *dec.DiscAddr

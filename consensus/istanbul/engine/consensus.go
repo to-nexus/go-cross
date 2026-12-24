@@ -94,10 +94,17 @@ func (e *Engine) verifyValidators(chain consensus.ChainHeaderReader, header *typ
 			if parent == nil {
 				return consensus.ErrUnknownAncestor
 			}
-			validatorList = ie.ValidatorsAt(chain, parent)
+			validatorList, signerList = ie.ValidatorsAt(chain, parent)
+		}
+		if len(validatorList) == 0 {
+			return fmt.Errorf("%w: no snapshot validators at block %d", errValidatorSetMismatch, header.Number.Uint64()-1)
 		}
 		if !slices.Equal(extra.Validators, validatorList) {
 			return fmt.Errorf("%w: header %v, snapshot %v", errValidatorSetMismatch, extra.Validators, validatorList)
+		}
+		// The next snapshot takes the signers from this header, so a wrong key would replace the validator's key.
+		if !slices.Equal(extra.Signers, signerList) {
+			return fmt.Errorf("%w: header %v, snapshot %v", errValidatorSignerMismatch, extra.Signers, signerList)
 		}
 		return nil
 	}
@@ -532,7 +539,7 @@ func (e *Engine) offlineProposers(chain consensus.ChainHeaderReader, header *typ
 	// If round > 0, collect proposers of previous rounds; select proposers from the validator set that sealed the parent
 	var validators []common.Address
 	if ie := consensus.ToIstanbulEngine(e.consensus); ie != nil {
-		validators = ie.ValidatorsAt(chain, grandparent)
+		validators, _ = ie.ValidatorsAt(chain, grandparent)
 	}
 	if len(validators) == 0 {
 		log.Warn("No validators at block", "number", parent.Number.Uint64())
@@ -615,7 +622,7 @@ func (e *Engine) filterRecentlyActive(chain consensus.ChainHeaderReader, header 
 		}
 
 		if i > 0 {
-			validators = ie.ValidatorsAt(chain, grandparent)
+			validators, _ = ie.ValidatorsAt(chain, grandparent)
 			if len(validators) == 0 {
 				return nil, fmt.Errorf("no validators at block %d", grandparent.Number.Uint64())
 			}

@@ -417,7 +417,6 @@ func TestToTransactionGasPriceAccessList(t *testing.T) {
 	}
 }
 
-// ##CROSS: fix upstream 3dee18e71
 // TestSetDefaultsInvalidAuthYParity tests that setDefaults rejects an
 // authorization whose yParity is not 0 or 1.
 func TestSetDefaultsInvalidAuthYParity(t *testing.T) {
@@ -439,8 +438,6 @@ func TestSetDefaultsInvalidAuthYParity(t *testing.T) {
 		t.Fatalf("error mismatch, want %v, have %v", types.ErrInvalidYParity, err)
 	}
 }
-
-// ##
 
 type backendMock struct {
 	current *types.Header

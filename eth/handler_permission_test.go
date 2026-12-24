@@ -16,13 +16,20 @@
 
 package eth
 
-// ##CROSS: peer permission
 import (
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/eth/protocols/eth"
+	"github.com/ethereum/go-ethereum/eth/protocols/webtx"
+	"github.com/ethereum/go-ethereum/p2p/enode"
 )
+
+// ##CROSS: peer permission
 
 // eachPeerBounded is the bounded-concurrency fan-out used by sweepPermissionedPeers.
 // These tests exercise that orchestration directly (the per-peer decision, PeerAllowed,
@@ -106,5 +113,32 @@ func TestEachPeerBoundedEmpty(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("eachPeerBounded did not return for an empty peer list")
+	}
+}
+
+// validatorFunc adapts a function to eth.ValidatorChecker.
+type validatorFunc func(common.Address) (bool, error)
+
+func (f validatorFunc) IsValidator(addr common.Address) (bool, error) { return f(addr) }
+
+// TestBrowserTxPoolRechecksRole verifies that a browser submission is rejected once this
+// node becomes a validator, even though the browser peer connected before that.
+func TestBrowserTxPoolRechecksRole(t *testing.T) {
+	var validator atomic.Bool
+	checker := validatorFunc(func(common.Address) (bool, error) { return validator.Load(), nil })
+	inner := newTestTxPool()
+	pool := &browserTxPool{pool: inner, permission: eth.NewPermissionPeers(enode.ID{1}, checker, nil)}
+
+	accepted := types.NewTx(&types.LegacyTx{Nonce: 1})
+	if err := pool.Add([]*types.Transaction{accepted}, false)[0]; err != nil {
+		t.Fatalf("non-validator rejected the submission: %v", err)
+	}
+	validator.Store(true)
+	rejected := types.NewTx(&types.LegacyTx{Nonce: 2})
+	if err := pool.Add([]*types.Transaction{rejected}, false)[0]; err != webtx.ErrNotAccepted {
+		t.Fatalf("validator returned %v, want %v", err, webtx.ErrNotAccepted)
+	}
+	if !inner.Has(accepted.Hash()) || inner.Has(rejected.Hash()) {
+		t.Fatal("the pool should hold only the submission accepted before the role change")
 	}
 }

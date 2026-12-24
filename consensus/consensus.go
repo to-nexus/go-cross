@@ -171,8 +171,8 @@ type IstanbulEngine interface {
 	// It is intended for historical state reconstruction and tracing; callers must check IsSystemTransaction beforehand.
 	ApplySystemTransaction(evm *vm.EVM, header *types.Header, tx *types.Transaction, txIndex int) error
 
-	// ValidatorsAt returns the validator addresses at the given block number.
-	ValidatorsAt(ChainHeaderReader, *types.Header) []common.Address // ##CROSS: istanbul posa
+	// ValidatorsAt returns the validator addresses and their BLS keys at the given block number, in the same order.
+	ValidatorsAt(ChainHeaderReader, *types.Header) ([]common.Address, []types.BLSPublicKey) // ##CROSS: istanbul posa
 	// ##
 }
 

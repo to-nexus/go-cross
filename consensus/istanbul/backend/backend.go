@@ -502,16 +502,23 @@ func (sb *Backend) stop() error {
 	return nil
 }
 
-// ValidatorsAt returns validators from the snapshot at the given block number.
-func (sb *Backend) ValidatorsAt(chain consensus.ChainHeaderReader, header *types.Header) []common.Address {
+// ValidatorsAt returns validators and their BLS keys from the snapshot at the given block number, sorted by address.
+func (sb *Backend) ValidatorsAt(chain consensus.ChainHeaderReader, header *types.Header) ([]common.Address, []types.BLSPublicKey) {
 	if chain == nil || header == nil {
-		return nil
+		return nil, nil
 	}
 	snap, err := sb.snapshot(chain, header.Number.Uint64(), header.Hash(), nil)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	return snap.validators()
+	sorted := validator.SortedValidators(snap.ValSet.List())
+	validators := make([]common.Address, 0, len(sorted))
+	signers := make([]types.BLSPublicKey, 0, len(sorted)) // ##CROSS: bls seal
+	for _, val := range sorted {
+		validators = append(validators, val.Address())
+		signers = append(signers, val.SignerAddress()) // ##CROSS: bls seal
+	}
+	return validators, signers
 }
 
 // IsValidatorAt reports whether addr is a validator at the given header.

@@ -52,6 +52,7 @@ import (
 	"github.com/ethereum/go-ethereum/eth/gasprice"
 	"github.com/ethereum/go-ethereum/eth/protocols/eth"
 	"github.com/ethereum/go-ethereum/eth/protocols/snap"
+	"github.com/ethereum/go-ethereum/eth/protocols/webtx"
 	"github.com/ethereum/go-ethereum/eth/tracers"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/event"
@@ -287,7 +288,6 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 			StateHistory:            config.StateHistory,
 			TrienodeHistory:         config.TrienodeHistory,
 			NodeFullValueCheckpoint: config.NodeFullValueCheckpoint,
-			BinTrieGroupDepth:       config.BinTrieGroupDepth,
 			StateScheme:             scheme,
 			HistoryPolicy:           histPolicy,
 			TxLookupLimit:           int64(min(config.TransactionHistory, math.MaxInt64)),
@@ -297,7 +297,7 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 			// Enables file journaling for the trie database. The journal files will be stored
 			// within the data directory. The corresponding paths will be either:
 			// - DATADIR/triedb/merkle.journal
-			// - DATADIR/triedb/verkle.journal
+			// - DATADIR/triedb/pbt.journal
 			TrieJournalDirectory: stack.ResolvePath("triedb"),
 			SlowBlockThreshold:   config.SlowBlockThreshold,
 
@@ -329,9 +329,6 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 	}
 	if config.OverrideBPO2 != nil {
 		overrides.OverrideBPO2 = config.OverrideBPO2
-	}
-	if config.OverrideUBT != nil {
-		overrides.OverrideUBT = config.OverrideUBT
 	}
 	options.Overrides = &overrides
 
@@ -595,6 +592,29 @@ func (s *Ethereum) SetSynced()                         { s.handler.enableSyncedF
 func (s *Ethereum) ArchiveMode() bool                  { return s.config.NoPruning }
 func (s *Ethereum) EngineMaxReorgDepth() uint64        { return s.config.EngineMaxReorgDepth }
 
+// ##CROSS: peer permission
+
+// browserTxPool checks the browser peer policy again when a submission arrives,
+// because the node can become a validator while a browser peer is connected.
+type browserTxPool struct {
+	pool       webtx.TxPool
+	permission *eth.PermissionPeers
+}
+
+// Add puts the transactions into the pool, or rejects all of them if browser peers are not allowed.
+func (p *browserTxPool) Add(txs []*types.Transaction, sync bool) []error {
+	if !p.permission.BrowserAllowed() {
+		errs := make([]error, len(txs))
+		for i := range errs {
+			errs[i] = webtx.ErrNotAccepted
+		}
+		return errs
+	}
+	return p.pool.Add(txs, sync)
+}
+
+// ##
+
 // Protocols returns all the currently configured network protocols to start.
 func (s *Ethereum) Protocols() []p2p.Protocol {
 	protos := eth.MakeProtocols((*ethHandler)(s.handler), s.networkID, s.discmix)
@@ -607,6 +627,18 @@ func (s *Ethereum) Protocols() []p2p.Protocol {
 		protos = append(protos, snap.MakeProtocols((*snapHandler)(s.handler), false)...)
 		// ##
 	}
+	// ##CROSS: peer permission
+	// A validator does not take transactions from anonymous browser peers.
+	webtxProto := webtx.NewProtocol(&browserTxPool{pool: s.handler.txpool, permission: s.handler.permission})
+	webtxRun := webtxProto.Run
+	webtxProto.Run = func(p *p2p.Peer, rw p2p.MsgReadWriter) error {
+		if !s.handler.permission.BrowserAllowed() {
+			return p2p.DiscUselessPeer
+		}
+		return webtxRun(p, rw)
+	}
+	protos = append(protos, webtxProto)
+	// ##
 
 	// ##CROSS: istanbul
 	// add additional quorum consensus protocol if set and if not set to "eth", e.g. istanbul

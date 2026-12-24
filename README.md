@@ -399,7 +399,7 @@ After the update cooldown, the operator calls `StakeHub.updateValidator(newValid
 
 | Situation | Recovery |
 |---|---|
-| Voluntary `suspend(endTime)` | Becomes eligible for selection again after `endTime`; re-entry depends on the next council rotation and stake ranking |
+| Voluntary `suspend(endTime)` | Depends on the `cross-contracts` version.<br>Before v2.0.9: waits for the next council election after `endTime`.<br>v2.0.9 and v2.0.10: resumes automatically after `endTime`.<br>From v2.0.11: resumes automatically after `endTime` if no council election ran during the suspension. Otherwise it has lost its seat and must be elected again by stake ranking |
 | `jail` state | After the jail period expires, call `unjail()` with stake ≥ `minValidatorStake`, then wait for selection |
 | Blacklisted | Keeper removes from the blacklist, then call `unjail()` as above |
 
@@ -481,7 +481,7 @@ The IBFT message flow under `consensus/istanbul/core/` is kept intact:
 
 ```
 PREPREPARE  →  PREPARE (quorum)  →  COMMIT (quorum)  →  FINAL COMMIT
-        └──── on failure, enter the next round via ROUND CHANGE ────┘
+    └──── on failure, enter the next round via ROUND CHANGE ────┘
 ```
 
 Quorum is `ceil(2N / 3)`, where `N` is the current validator-set size: 14 signatures for 21 validators.
@@ -555,7 +555,7 @@ earned(account)
 | `updateSigner(signerAddr, signerProof)` | Rotate the BLS signer key; 1-day cooldown |
 | `revokeValidator()` | Voluntarily resign as validator. The id, validator address, and BLS key are permanently sealed and cannot be reused |
 | `unjail()` | Unjail oneself after the jail period |
-| `suspend(uint256 endTime)` | Voluntary suspension (e.g. maintenance). Immediately removed from the council |
+| `suspend(uint256 endTime)` | Voluntary suspension (e.g. maintenance). The contract excludes the validator at once, but the node must keep signing and proposing until its consensus address disappears from `istanbul_getValidators("latest")`, normally at the next validator epoch. Missed rounds count until then. From `cross-contracts` v2.0.9, the current consensus address can call `suspendByValidator(endTime)` instead |
 
 #### Status Codes
 
@@ -589,13 +589,13 @@ Emission starts according to `RewardStartBlock` and the configured reward table.
         │   msg.value = execution base fee + blob fee + tip
         ▼
    ┌──────────────────────────────────────────────────────────────────┐
-   │ 1) Execution base fee + blob fee → burned to 0x...dEaD          │
+   │ 1) Execution base fee + blob fee → burned to 0x...dEaD           │
    │ 2) Inflation reward = emission table[block N]                    │
-   │ 3) block commission = reward * commissionRate                   │
+   │ 3) block commission = reward * commissionRate                    │
    │ 4) RewardHub → DelegationPool.distributeReward()                 │
    │      a) pull `reward` from CrossReserve                          │
    │      b) reward − block commission → pool's rewardPerStake        │
-   │      c) block commission + tip → operator's stake               │
+   │      c) block commission + tip → operator's stake                │
    └──────────────────────────────────────────────────────────────────┘
 ```
 
@@ -624,7 +624,9 @@ The table can be redefined by the admin via `addRewardTableEntry` / `removeRewar
 
 - **Default commission 5 %** (`commissionRate = 500 / 10_000`); cap 50 %.
 - Commission = "block reward × commission rate + user-paid tip (priority fee)", and it is **immediately compounded** into the operator (`operatorAddr`) stake (no separate withdrawal needed).
-- If the validator is inactive (jailed / suspended), `validatorToActiveOperator` returns the zero address and the commission flows to `ProtocolReserve` instead.
+- If the operator is jailed, revoked, or blacklisted at payout, both the commission and tip flow to `ProtocolReserve` instead.
+- From `cross-contracts` v2.0.12, a suspended validator still receives the commission and tip for the blocks it produces.
+  In earlier versions, including the contracts bundled with this client, both flow to `ProtocolReserve` during the suspension.
 
 #### Estimated APR
 

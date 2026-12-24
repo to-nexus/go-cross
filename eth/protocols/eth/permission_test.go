@@ -272,6 +272,27 @@ func TestPeerAllowed(t *testing.T) {
 	}
 }
 
+func TestBrowserAllowed(t *testing.T) {
+	var nilPP *PermissionPeers
+	if !nilPP.BrowserAllowed() {
+		t.Error("nil PermissionPeers should allow browsers")
+	}
+	checker := newMapChecker(idAddr(idSelfValidator))
+	if !(&PermissionPeers{self: idNonValidator, validators: checker}).BrowserAllowed() {
+		t.Error("non-validator self should allow browsers")
+	}
+	if (&PermissionPeers{self: idSelfValidator, validators: checker}).BrowserAllowed() {
+		t.Error("validator self should reject browsers")
+	}
+	failing := &errChecker{
+		failOn: map[common.Address]struct{}{idAddr(idSelfValidator): {}},
+		err:    errors.New("stakehub unavailable"),
+	}
+	if (&PermissionPeers{self: idSelfValidator, validators: failing}).BrowserAllowed() {
+		t.Error("unknown self status should reject browsers")
+	}
+}
+
 // mockValidatorSource is a test istanbulValidatorSource that records its call and
 // returns a fixed result.
 type mockValidatorSource struct {
