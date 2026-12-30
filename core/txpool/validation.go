@@ -92,10 +92,12 @@ func ValidateTransaction(tx *types.Transaction, head *types.Header, signer types
 	// ##CROSS: istanbul
 	if opts.Config.IsIstanbulConsensus() {
 		// These transaction types are rejected temporarily, until our service environment is ready.
-		// Blob txs are blocked only here: consensus already handles blocks with blob txs, so removing this case is enough to allow them.
+		// They are blocked only here: consensus already handles blocks with these txs, so removing a case is enough to allow its type.
 		switch tx.Type() {
 		case types.BlobTxType: // ##CROSS: istanbul blob tx
 			return fmt.Errorf("%w: type %d rejected, Istanbul consensus engine does not support blob transactions", core.ErrTxTypeNotSupported, tx.Type())
+		case types.SetCodeTxType: // ##CROSS: istanbul set code tx
+			return fmt.Errorf("%w: type %d rejected, Istanbul consensus engine does not support set code transactions", core.ErrTxTypeNotSupported, tx.Type())
 		}
 	}
 	// ##
