@@ -32,6 +32,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto/kzg4844"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
+	"github.com/stretchr/testify/require"
 )
 
 func TestValidateTransactionEIP2681(t *testing.T) {
@@ -203,6 +204,47 @@ func TestValidateTransactionBlobless(t *testing.T) {
 		})
 	}
 }
+
+// ##CROSS: istanbul set code tx
+// TestValidateTransaction_SetCode checks that set code txs are rejected only on Istanbul chains.
+func TestValidateTransaction_SetCode(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+
+	validate := func(config *params.ChainConfig) error {
+		signer := types.LatestSigner(config)
+		tx := types.MustSignNewTx(key, signer, &types.SetCodeTx{
+			ChainID:   uint256.MustFromBig(config.ChainID),
+			GasTipCap: uint256.NewInt(1),
+			GasFeeCap: uint256.NewInt(1),
+			Gas:       100_000,
+			To:        common.Address{0x01},
+			Value:     uint256.NewInt(0),
+			AuthList:  []types.SetCodeAuthorization{{Address: common.Address{0x02}}},
+		})
+		head := &types.Header{
+			Number:     big.NewInt(1),
+			GasLimit:   30_000_000,
+			Time:       100_000_000,
+			Difficulty: big.NewInt(0),
+		}
+		return ValidateTransaction(tx, head, signer, &ValidationOptions{
+			Config:  config,
+			Accept:  1 << types.SetCodeTxType,
+			MaxSize: 32 * 1024,
+			MinTip:  big.NewInt(0),
+		})
+	}
+
+	config := *params.MergedTestChainConfig
+	require.NoError(t, validate(&config))
+
+	config.Istanbul = new(params.IstanbulConfig)
+	require.ErrorIs(t, validate(&config), core.ErrTxTypeNotSupported)
+	require.ErrorContains(t, validate(&config), "does not support set code transactions")
+}
+
+// ##
 
 // createTestTransaction creates a basic transaction for testing
 func createTestTransaction(key *ecdsa.PrivateKey, nonce uint64) *types.Transaction {
