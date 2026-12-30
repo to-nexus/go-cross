@@ -25,11 +25,13 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/contracts/breakpoint"
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/params/forks"
 	"github.com/ethereum/go-ethereum/rlp"
+	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -55,10 +57,85 @@ func TestSystemContractUpgrade_BreakpointMainnet(t *testing.T) {
 	require.Len(t, upgrade.Configs, len(expected))
 	statedb, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
 	require.NoError(t, err)
+	statedb.AddBalance(ValidatorSlashAddr, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
 	header := &types.Header{Number: big.NewInt(100), Time: *config.BreakpointTime}
 	require.True(t, TryUpdateSystemContract(config, header, header.Time-1, statedb, false))
+	assert.Zero(t, statedb.GetNonce(ValidatorSlashAddr))
 	for addr, hash := range expected {
 		assert.Equal(t, common.HexToHash(hash), crypto.Keccak256Hash(statedb.GetCode(addr)), "code at %s", addr)
+	}
+}
+
+func TestSystemContractUpgrade_BreakpointZoneZero(t *testing.T) {
+	config := params.ZoneZeroChainConfig
+	header := &types.Header{Number: big.NewInt(29365581), Time: 1778814000}
+	db, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
+	require.NoError(t, err)
+	db.SetCode(CrossExAddr, []byte{0x00}, tracing.CodeChangeUnspecified)
+	db.AddBalance(StakeHubAddr, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
+	require.True(t, TryUpdateSystemContract(config, header, header.Time-1, db, false))
+	assert.Zero(t, db.GetNonce(CrossExAddr))
+	assert.Equal(t, uint64(1), db.GetNonce(StakeHubAddr))
+	assert.Equal(t, uint256.NewInt(1), db.GetBalance(StakeHubAddr))
+
+	for addr, hash := range map[common.Address]string{
+		ValidatorSetAddr:   "0xf26fa37a62986ed09003fdb5d85ba382f96103916c42e17849e90b01f42ac97c",
+		StakeHubImplAddr:   "0x007b13614e32a9bb01165892e07aa7eb59aec5789e4d1b541e6540bde2f69cd7",
+		RewardHubImplAddr:  "0x31fd8ced35922a084bf48ca6080f74e06465098aadb77da5fc826458ac570a5e",
+		ValidatorSlashAddr: "0x32565bf0fed8ca6f5cf3369694ce24b42885fed1a32ee0cf6f0ec8e412c162fe",
+	} {
+		assert.Equal(t, common.HexToHash(hash), db.GetCodeHash(addr), "code at %s", addr)
+	}
+	assert.False(t, db.Exist(ValidatorSetImplAddr))
+	assert.False(t, db.Exist(ValidatorSlashImplAddr))
+	for proxy, impl := range map[common.Address]common.Address{StakeHubAddr: StakeHubImplAddr, RewardHubAddr: RewardHubImplAddr} {
+		assert.Equal(t, common.BytesToHash(impl.Bytes()), db.GetState(proxy, ProxyImplSlot))
+		assert.Equal(t, InitializersDisabled, db.GetState(impl, InitializableSlot))
+	}
+
+	calls := InitSystemContract(config, header, header.Time-1)
+	require.Len(t, calls, 4)
+	for i, want := range []struct {
+		to   common.Address
+		hash string
+	}{
+		{ValidatorSetAddr, "0x5fc20cf5322eac65d9113d427315288a3154ec2c30121d852368ce403b208a7d"},
+		{StakeHubAddr, "0x678775113df8c1fe249f5732887be546bc19645c2353475679cff36e00692679"},
+		{RewardHubAddr, "0xd4170b851551fa81fbd690ad64f219209731dbf68c9637041e5977010239597f"},
+		{ValidatorSlashAddr, "0xddae96687aaba6fca3dc52f8bdce6ce84858a12b818b829a13ef2b462c335089"},
+	} {
+		assert.Equal(t, want.to, calls[i].To)
+		assert.Equal(t, common.HexToHash(want.hash), crypto.Keccak256Hash(calls[i].Data), "calldata for %s", want.to)
+	}
+}
+
+func TestSystemContractUpgrade_PrefundedAccounts(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fork   forks.Fork
+		config *params.ChainConfig
+		want   map[common.Address]uint64
+	}{
+		{"mainnet", forks.Breakpoint, params.CrossChainConfig, nil},
+		{"zonezero", forks.Breakpoint, params.ZoneZeroChainConfig, map[common.Address]uint64{
+			ValidatorSetAddr: 1, ValidatorSlashAddr: 1,
+			StakeHubAddr: 1, StakeHubImplAddr: 1,
+			RewardHubAddr: 1, RewardHubImplAddr: 1,
+		}},
+		{"zonezero alpha", forks.BreakpointAlpha, params.ZoneZeroChainConfig, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upgrade := getUpgrade(tc.fork, tc.config.ChainID.Uint64())
+			db, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
+			require.NoError(t, err)
+			for _, cfg := range upgrade.Configs {
+				db.AddBalance(cfg.ContractAddr, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
+			}
+			applySystemContractUpgrade(upgrade, &types.Header{Number: big.NewInt(1)}, db, false)
+			for _, cfg := range upgrade.Configs {
+				assert.Equal(t, tc.want[cfg.ContractAddr], db.GetNonce(cfg.ContractAddr), cfg.Name)
+			}
+		})
 	}
 }
 
